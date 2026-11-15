@@ -1,3 +1,12 @@
+## 2.1.31:搜索浮层只检索当前 VS Code 工作区(2026-11-15)
+
+- 现象:Ctrl+K 搜索浮层能搜到所有工作区的会话(正文命中 + 标题命中),与侧栏"只显示当前工作区"的行为不一致。
+- 定位:浮层属于另一个插件 dsh-claude-style,它把两路结果合并:(a) `GET /dsh-claude-style/session-search?q=` 的正文命中;(b) 页面内用会话 store 做的标题/工作区名匹配。两路都不看 VS Code 窗口白名单。
+- 改法:① 数据层 —— `client.js` 包装 `window.fetch`,命中 `/dsh-claude-style/session-search` 时按 `scopePathAllowed(workspace.path)` 过滤 `sessions[]` 后再返回,计数/↑↓/snippet 因此保持一致;② 显示层 —— 标题命中行在 DOM 里没有 sessionId(只有 `data-kind`/`data-index`),按 `.dsh-claude-search-item-name` 文本对白名单标题精确匹配后加 `.dshr-rowHidden`;③ 安装口与侧栏过滤器共用同一个闸(仅 VS Code iframe + `scopeFilter` 开启),浏览器标签页零干预。
+- 未改:dsh-claude-style 本身(不在本仓库)、侧栏过滤逻辑、scope watchdog。
+- 已知限制:标题命中行的 ↑/↓ 仍可能停在隐藏行(下一次重绘即恢复);越界会话即使点开也会被 watchdog 弹回。
+- 部署:GitHub main;Mac 与 3080 均经 `install.sh` 升级 plugin 2.1.31;VS Code 需退出重开,dsh web 需重启。
+
 ## 2.1.30 + ext 2.1.24:代码段(cmd+L)插入后不聚焦 dsh 输入框(2026-11-11)
 
 - 现象:文件插入 `cmd+shift+L` 光标落到 dsh 输入框;代码段插入 `cmd+L` 不落。

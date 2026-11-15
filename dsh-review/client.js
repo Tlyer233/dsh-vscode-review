@@ -4753,6 +4753,7 @@ window.__ModuleLoader__.load({
           if (typeof un2 === "function") wsFilterUnsubs.push(un2);
         } catch (err) { /* noop */ }
         wsFilterSchedule();
+        searchScopeInstall();
       }
       function wsFilterTeardown() {
         if (wsFilterObserver) { try { wsFilterObserver.disconnect(); } catch (err) { /* noop */ } wsFilterObserver = null; }
@@ -4762,6 +4763,143 @@ window.__ModuleLoader__.load({
         try { const st = document.getElementById("dshr-ws-filter"); if (st) st.remove(); } catch (err) { /* noop */ }
         for (const row of document.querySelectorAll(".dshr-rowHidden")) row.classList.remove("dshr-rowHidden");
         wsFilterInstalled = false;
+        searchScopeTeardown();
+      }
+
+      // ---- Session search scope filter (Ctrl+K overlay) ----------------------
+      // The overlay belongs to dsh-claude-style and merges two sources:
+      // (a) message-body hits from GET /dsh-claude-style/session-search?q=… ;
+      // (b) title/workspace matches computed in the page from the local session
+      //     store.
+      // (a) is filtered in the DATA layer by rewriting the fetch response, so the
+      // result count, ↑/↓ order and snippets stay honest. (b) carries no session
+      // id in the DOM (rows expose only data-kind/data-index), so those leftovers
+      // are hidden by exact display-title match — the same display:none pass the
+      // sidebar uses. Navigation can still step onto such a hidden row before the
+      // next keystroke rebuilds the list; the scope watchdog below still refuses
+      // to open an out-of-scope session, so nothing leaks.
+      // Installed from wsFilterInstall (same VS Code-iframe + scopeFilter gate);
+      // browser tabs never install it and keep the native overlay untouched.
+      const SEARCH_SCOPE_ROUTE = "/dsh-claude-style/session-search";
+      const SEARCH_SCOPE_ITEM = ".dsh-claude-search-item[data-kind='session']";
+      let searchScopeInstalled = false;
+      let searchScopeGuardInstalled = false;
+      let searchScopeOrigFetch = null;
+      let searchScopeObserver = null;
+      let searchScopeTimer = null;
+      let searchScopeUnsubs = [];
+
+      /**
+       * Sessions this window may show: workspace rows whose path passes
+       * scopePathAllowed, plus their display titles (for the DOM pass).
+       * Unmapped sessions and an empty folder list both yield empty sets.
+       * @returns {{ allowed: Set<string>, titles: Set<string> }}
+       */
+      function searchScopeIndex() {
+        const allowed = new Set();
+        const titles = new Set();
+        let ssnap = null;
+        try { ssnap = ctx.sessions.list.getSnapshot(); } catch (err) { ssnap = null; }
+        try {
+          const items = ctx.workspaces.list.getSnapshot().items || [];
+          for (const w of items) {
+            if (!w || !scopePathAllowed(String(w.path || ""))) continue;
+            const ids = Array.isArray(w.sessionIds) ? w.sessionIds : [];
+            for (const sid of ids) if (typeof sid === "string" && sid) allowed.add(sid);
+          }
+        } catch (err) { /* store not ready → empty whitelist */ }
+        const byId = (ssnap && ssnap.byId) || {};
+        for (const sid of allowed) {
+          const sum = byId[sid];
+          const title = sum && sum.displayTitle;
+          if (typeof title === "string" && title) titles.add(title);
+        }
+        return { allowed, titles };
+      }
+
+      /** Drop out-of-scope sessions from the overlay's search answer. */
+      function searchScopeInstallGuard() {
+        if (searchScopeGuardInstalled) return;
+        const orig = window.fetch;
+        if (typeof orig !== "function") return;
+        searchScopeOrigFetch = orig;
+        searchScopeGuardInstalled = true;
+        window.fetch = function (input, init) {
+          const url = typeof input === "string" ? input : (input && input.url) || "";
+          const answer = orig.apply(this, arguments);
+          if (url.indexOf(SEARCH_SCOPE_ROUTE) < 0) return answer;
+          return answer.then(function (res) {
+            if (!res || !res.ok) return res;
+            return res.clone().json().then(function (json) {
+              if (!json || !Array.isArray(json.sessions)) return res;
+              const allowed = searchScopeIndex().allowed;
+              const kept = json.sessions.filter(function (hit) {
+                return !!hit && allowed.has(String(hit.sessionId));
+              });
+              if (kept.length === json.sessions.length) return res;
+              const headers = new Headers(res.headers);
+              headers.set("content-type", "application/json");
+              return new Response(JSON.stringify(Object.assign({}, json, { sessions: kept })), {
+                status: res.status,
+                statusText: res.statusText,
+                headers: headers,
+              });
+            }).catch(function () { return res; });
+          });
+        };
+      }
+
+      /** Hide overlay session rows whose title is not this window's (title hits). */
+      function searchScopeApply() {
+        const titles = searchScopeIndex().titles;
+        const rows = document.querySelectorAll(SEARCH_SCOPE_ITEM);
+        for (const row of rows) {
+          const name = row.querySelector(".dsh-claude-search-item-name");
+          const title = name ? String(name.textContent || "") : "";
+          const hide = title === "" || !titles.has(title);
+          if (row.classList.contains("dshr-rowHidden") === hide) continue;
+          if (hide) row.classList.add("dshr-rowHidden");
+          else row.classList.remove("dshr-rowHidden");
+        }
+      }
+
+      function searchScopeSchedule() {
+        if (searchScopeTimer !== null) return;
+        searchScopeTimer = setTimeout(function () {
+          searchScopeTimer = null;
+          try { searchScopeApply(); } catch (err) { /* noop */ }
+        }, 120);
+      }
+
+      function searchScopeInstall() {
+        if (searchScopeInstalled) return;
+        searchScopeInstalled = true;
+        searchScopeInstallGuard();
+        try {
+          searchScopeObserver = new MutationObserver(searchScopeSchedule);
+          searchScopeObserver.observe(document.body, { childList: true, subtree: true });
+        } catch (err) { /* noop */ }
+        try {
+          const un1 = ctx.workspaces.list.subscribe(searchScopeSchedule);
+          const un2 = ctx.sessions.list.subscribe(searchScopeSchedule);
+          if (typeof un1 === "function") searchScopeUnsubs.push(un1);
+          if (typeof un2 === "function") searchScopeUnsubs.push(un2);
+        } catch (err) { /* noop */ }
+        searchScopeSchedule();
+      }
+
+      function searchScopeTeardown() {
+        if (searchScopeObserver) { try { searchScopeObserver.disconnect(); } catch (err) { /* noop */ } searchScopeObserver = null; }
+        if (searchScopeTimer !== null) { clearTimeout(searchScopeTimer); searchScopeTimer = null; }
+        for (const un of searchScopeUnsubs) { try { un(); } catch (err) { /* noop */ } }
+        searchScopeUnsubs = [];
+        if (searchScopeGuardInstalled && searchScopeOrigFetch) {
+          try { window.fetch = searchScopeOrigFetch; } catch (err) { /* noop */ }
+        }
+        searchScopeOrigFetch = null;
+        searchScopeGuardInstalled = false;
+        for (const row of document.querySelectorAll(SEARCH_SCOPE_ITEM + ".dshr-rowHidden")) row.classList.remove("dshr-rowHidden");
+        searchScopeInstalled = false;
       }
 
       // ---- Sidebar menu hover-grace patch (0.1.55) ---------------------------
