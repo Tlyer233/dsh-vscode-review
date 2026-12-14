@@ -298,6 +298,7 @@ if ($vsix) {
   Copy-Item (Join-Path $VscodeSrc 'extension.js') $dest
   Copy-Item (Join-Path $VscodeSrc 'package.json') $dest
   Copy-Item -Recurse (Join-Path $VscodeSrc 'lib') $dest
+  Copy-Item -Recurse (Join-Path $VscodeSrc 'bridge') $dest
   $nm = Join-Path $VscodeSrc 'node_modules'
   if (Test-Path $nm) { Copy-Item -Recurse $nm $dest } else { Write-Host 'WARNING: no node_modules in source; run npm install in dsh-review-vscode first (heap bridge needs ws)' -ForegroundColor Yellow }
   $media = Join-Path $VscodeSrc 'media'

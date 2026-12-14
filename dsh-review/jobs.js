@@ -478,6 +478,15 @@ export function installJobsBridge(ctx, settingsHooks) {
   try {
     disposers.push(webServer.register({
       kind: 'exact',
+      path: '/dsh-review/status',
+      handler: (req, res) => {
+        if (!authorized(req)) { unauthorized(res); return }
+        json(res, 200, { bridge: '2.3.0', protocol: 1 })
+      },
+    }))
+
+    disposers.push(webServer.register({
+      kind: 'exact',
       path: '/dsh-review/events',
       handler: (req, res) => {
         if (!authorized(req)) { unauthorized(res); return }

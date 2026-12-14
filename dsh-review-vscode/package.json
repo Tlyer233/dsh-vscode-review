@@ -2,7 +2,7 @@
   "name": "dsh-review-vscode",
   "displayName": "dsh review — dsh sidebar",
   "description": "dsh webview sidebar, chip bridge & jobs terminal",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "publisher": "dsn",
   "engines": {
     "vscode": "^1.85.0"
@@ -16,7 +16,6 @@
     "ai"
   ],
   "activationEvents": [
-    "onStartupFinished",
     "onView:dshReview.dshWebview"
   ],
   "main": "./extension.js",
@@ -93,7 +92,7 @@
       {
         "command": "dshReview.setDshUrl",
         "category": "dsh",
-        "title": "指定侧栏 dsh 网址并重启（host:port 直连）"
+        "title": "手动连接 DSH 地址"
       },
       {
         "command": "dshReview.browserComment.selftest",
@@ -139,6 +138,11 @@
         "command": "dshReview.testAutoClose4",
         "category": "dsh",
         "title": "排障：自动关闭测试 4"
+      },
+      {
+        "command": "dshReview.followWorkspace",
+        "title": "跟随工作区重新连接",
+        "category": "dsh"
       }
     ],
     "configuration": {
@@ -147,7 +151,8 @@
         "dshReview.webUrl": {
           "type": "string",
           "default": "http://127.0.0.1:3080",
-          "markdownDescription": "URL loaded inside the dsh sidebar webview."
+          "markdownDescription": "URL loaded inside the dsh sidebar webview.",
+          "scope": "machine"
         },
         "dshReview.snippetSend": {
           "type": "string",
@@ -161,22 +166,26 @@
         "dshReview.dshCommand": {
           "type": "string",
           "default": "node ${env:HOME}/.local/bin/dsh --profile web --no-open",
-          "markdownDescription": "Shell command for `dsh: Restart dsh`. Leave the default to auto-find `dsh` (`~/.local/bin/dsh` on macOS, `%APPDATA%\\npm\\dsh.cmd` or PATH on Windows). `${env:HOME}` / `${env:USERPROFILE}` expand to the home directory. `--no-open` is always appended if missing."
+          "markdownDescription": "仅用于传统本地模式。Shell command for `dsh: Restart dsh`. Leave the default to auto-find `dsh` (`~/.local/bin/dsh` on macOS, `%APPDATA%\\npm\\dsh.cmd` or PATH on Windows). `${env:HOME}` / `${env:USERPROFILE}` expand to the home directory. `--no-open` is always appended if missing.",
+          "scope": "machine"
         },
         "dshReview.dshPort": {
           "type": "number",
           "default": 3080,
-          "markdownDescription": "TCP port used to detect/stop the dsh web process."
+          "markdownDescription": "TCP port used to detect/stop the dsh web process.",
+          "scope": "machine"
         },
         "dshReview.authProxyPort": {
           "type": "number",
           "default": 3081,
-          "markdownDescription": "Loopback port of the sidebar auth proxy. `dsh web` requires a browser session cookie the sidebar iframe cannot carry, so the sidebar loads `http://127.0.0.1:<this port>` and the extension injects the cookie while forwarding to `dshReview.webUrl`."
+          "markdownDescription": "仅用于传统本地模式。Loopback port of the sidebar auth proxy. `dsh web` requires a browser session cookie the sidebar iframe cannot carry, so the sidebar loads `http://127.0.0.1:<this port>` and the extension injects the cookie while forwarding to `dshReview.webUrl`.",
+          "scope": "machine"
         },
         "dshReview.webviewUrl": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Exact URL the sidebar iframe loads, bypassing VS Code's automatic port forwarding. For remote SSH: forward the remote auth proxy port yourself (e.g. `LocalForward 13081 127.0.0.1:3081` in `~/.ssh/config`) and set this machine setting to `http://127.0.0.1:13081`. Leave empty to auto-resolve."
+          "markdownDescription": "手动模式下使用的侧栏地址。自动模式不读取此项。",
+          "scope": "machine"
         },
         "dshReview.proxyPort": {
           "type": "number",
@@ -267,6 +276,16 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "md 文件里带元素 outerHTML / 祖先链（关掉则只带标签、URL、尺寸与 CSS 定位）。Include the element's outerHTML and ancestor chain in the markdown file."
+        },
+        "dshReview.connectionMode": {
+          "type": "string",
+          "enum": [
+            "workspace",
+            "manual"
+          ],
+          "default": "workspace",
+          "scope": "machine",
+          "description": "自动跟随工作区。手动模式仅连接用户指定的地址，保留原有的本机启动命令。"
         }
       }
     },
@@ -356,12 +375,12 @@
         },
         {
           "command": "dshReview.restartDshProxy",
-          "when": "view == dshReview.dshWebview",
+          "when": "view == dshReview.dshWebview && config.dshReview.connectionMode == manual && !remoteName",
           "group": "navigation@3"
         },
         {
           "command": "dshReview.restartDshBili",
-          "when": "view == dshReview.dshWebview",
+          "when": "view == dshReview.dshWebview && config.dshReview.connectionMode == manual && !remoteName",
           "group": "navigation@4"
         },
         {
@@ -451,5 +470,25 @@
   },
   "dependencies": {
     "ws": "^8.21.3"
-  }
+  },
+  "extensionKind": [
+    "ui"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    },
+    "virtualWorkspaces": {
+      "supported": false
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Tlyer233/dsh-vscode-review.git",
+    "directory": "dsh-review-vscode"
+  },
+  "scripts": {
+    "vscode:prepublish": "node ../scripts/pack-bridge.cjs"
+  },
+  "license": "MIT"
 }

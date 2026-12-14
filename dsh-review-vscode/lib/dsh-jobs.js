@@ -10,10 +10,8 @@
  *   GET  /dsh-review/jobs               → [{ id, kind, label, status, cwd? }]
  *   POST /dsh-review/jobs/<id>/kill     → { ok: true, result }
  *
- * Auth is the same browser-session cookie the sidebar auth proxy mints
- * (HMAC-SHA256 over the $DSH_HOME browser-session secret) — see
- * dsh-auth-proxy.js. We mint it ourselves for the `127.0.0.1:<port>`
- * authority and attach it to every request.
+ * The sidebar and the job stream use the same verified, per-window proxy.
+ * Closing a terminal detaches the viewer. Only the explicit stop command kills a job.
  *
  * Behaviour:
  * - node:http opens the SSE stream (the extension host has no EventSource)
@@ -25,7 +23,7 @@
  *   createTerminal({ pty }) with a read-only Pseudoterminal (handleInput is
  *   a no-op). Terminals are deduped by job id.
  * - `output` frame ⇒ pty.write; terminal `job` frame ⇒ `[done: <status>]` tail.
- * - User closing the tab (pty.close) or the killDshJob command ⇒ POST kill.
+ * - killDshJob ⇒ POST kill.
  *
  * All failures are logged to the passed `log` sink; nothing throws out.
  */
@@ -34,9 +32,6 @@ const http = require('node:http')
 const os = require('node:os')
 const path = require('node:path')
 const vscode = require('vscode')
-const { mintCookie } = require('./dsh-auth-proxy.js')
-const { dshPort } = require('./dsh-process.js')
-
 // Whale icon (same SVG as the sidebar dsh view) for terminal tabs.
 // Fixed blue: visible on both dark and light terminal tab backgrounds.
 function whaleIconUri() {
@@ -54,7 +49,7 @@ const BACKOFF_MAX_MS = 30000
 function connectDshJobs(opts) {
   const log = typeof opts.log === 'function' ? opts.log : () => { }
 
-  const authority = () => '127.0.0.1:' + String(dshPort())
+  const port = opts.port
   const workspaceRoot = () => {
     const folders = vscode.workspace.workspaceFolders
     return folders && folders.length ? folders[0].uri.fsPath : ''
@@ -98,9 +93,7 @@ function connectDshJobs(opts) {
         }
       },
       close: () => {
-        // User closed the tab ⇒ kill the job (pty.close is the primary kill
-        // trigger; onDidCloseTerminal is redundant with it).
-        if (terminals.has(id)) kill(id)
+        terminals.delete(id)
       },
       // Read-only: never handle input.
       handleInput: () => { },
@@ -150,13 +143,13 @@ function connectDshJobs(opts) {
 
   /** Real-terminal prompt: `<env> user@host dir %` (green) + the command. */
   function promptLine(id, frame) {
-    const user = os.userInfo().username
-    const host = os.hostname().replace(/\.local$/, '')
+    const user = opts.host ? '' : os.userInfo().username + '@'
+    const host = opts.host || os.hostname().replace(/\.local$/, '')
     const dir = path.basename(String((frame && frame.cwd) || '~'))
     // envLabel comes from the dsh server's real environment (conda/venv);
     // no label → no prefix, never a made-up "(base)".
     const envLabel = frame && frame.envLabel ? String(frame.envLabel) + ' ' : ''
-    const prompt = '\x1b[32m' + envLabel + user + '@' + host + ' ' + dir + ' %\x1b[0m '
+    const prompt = '\x1b[32m' + envLabel + user + host + ' ' + dir + ' %\x1b[0m '
     const label = frame && frame.label
     return prompt + (label ? String(label) : '(job ' + id + ')')
   }
@@ -196,20 +189,13 @@ function connectDshJobs(opts) {
    * @param {string} id
    */
   function kill(id) {
-    if (!id) return
-    let cookie
-    try {
-      cookie = mintCookie(authority())
-    } catch (e) {
-      log('[jobs] kill ' + id + ': cannot mint cookie: ' + String((e && e.message) || e))
-      return
-    }
+    if (!id || closed) return
     const req = http.request({
       host: '127.0.0.1',
-      port: dshPort(),
+      port,
       path: '/dsh-review/jobs/' + encodeURIComponent(id) + '/kill',
       method: 'POST',
-      headers: { cookie, 'content-length': 0 },
+      headers: { 'content-length': 0 },
     }, (res) => {
       res.on('data', () => { /* drain */ })
       res.on('end', () => log('[jobs] kill ' + id + ' -> ' + String(res.statusCode)))
@@ -276,17 +262,16 @@ function connectDshJobs(opts) {
   }
 
   /**
-   * @param {string} cookie
    * @returns {Promise<string[]>}
    */
-  function getJobs(cookie) {
+  function getJobs() {
     return new Promise((resolve, reject) => {
       const req = http.request({
         host: '127.0.0.1',
-        port: dshPort(),
+        port,
         path: '/dsh-review/jobs',
         method: 'GET',
-        headers: { cookie, accept: 'application/json' },
+        headers: { accept: 'application/json' },
       }, (res) => {
         let body = ''
         res.on('data', (c) => { body += c })
@@ -308,7 +293,7 @@ function connectDshJobs(opts) {
     }
   }
 
-  function openSse(cookie, myGen) {
+  function openSse(myGen) {
     const parser = makeSseParser((event, data) => {
       if (myGen !== gen) return
       handleFrame(event, data)
@@ -316,10 +301,10 @@ function connectDshJobs(opts) {
     if (currentReq) { try { currentReq.destroy() } catch { /* noop */ } }
     const req = http.request({
       host: '127.0.0.1',
-      port: dshPort(),
+      port,
       path: '/dsh-review/events',
       method: 'GET',
-      headers: { cookie, accept: 'text/event-stream', 'cache-control': 'no-cache' },
+      headers: { accept: 'text/event-stream', 'cache-control': 'no-cache' },
     }, (res) => {
       if (res.statusCode !== 200) {
         res.resume()
@@ -362,15 +347,7 @@ function connectDshJobs(opts) {
     if (closed) return
     gen += 1
     const myGen = gen
-    let cookie
-    try {
-      cookie = mintCookie(authority())
-    } catch (e) {
-      log('[jobs] cannot mint cookie: ' + String((e && e.message) || e))
-      scheduleReconnect()
-      return
-    }
-    getJobs(cookie)
+    getJobs()
       .then((list) => {
         if (closed || myGen !== gen) return
           ; (Array.isArray(list) ? list : []).forEach(reconcileJob)
@@ -378,7 +355,7 @@ function connectDshJobs(opts) {
       .catch((e) => log('[jobs] list jobs failed: ' + String((e && e.message) || e)))
       .then(() => {
         if (closed || myGen !== gen) return
-        openSse(cookie, myGen)
+        openSse(myGen)
       })
   }
 

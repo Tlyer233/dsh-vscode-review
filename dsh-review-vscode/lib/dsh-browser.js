@@ -81,6 +81,26 @@ async function openFileFromDsh(raw, cwd, opts) {
     // "index.js:363" / "a/b.ts:12-20" → path + ignored line hint.
     const m = p.match(/^(.+?)[:#](\d+)(?:-\d+)?$/)
     if (m && m[1]) p = m[1]
+    const authority = remotePut.remoteAuthority()
+    if (authority) {
+      // Never interpret a remote path as a local one, even when both exist.
+      const folders = vscode.workspace.workspaceFolders || []
+      if (p === '~' || p.startsWith('~/')) {
+        if (!state.hostHome) throw Error('未识别远程用户目录')
+        p = path.posix.join(state.hostHome, p.slice(1))
+      }
+      const roots = [cwd, ...folders.map(f => f.uri.path)].filter(r => r && path.posix.isAbsolute(r))
+      for (const root of roots) {
+        const uri = vscode.Uri.from({ scheme:'vscode-remote', authority, path:path.posix.resolve(root,p) })
+        try { await vscode.workspace.fs.stat(uri) } catch { continue }
+        await vscode.commands.executeCommand('vscode.open', uri, {preview:false,preserveFocus:keepFocus})
+        return
+      }
+      const matches = await vscode.workspace.findFiles('**/' + path.posix.basename(p), '**/node_modules/**', 2)
+      if (matches.length !== 1) throw Error('找不到唯一匹配的远程文件')
+      await vscode.commands.executeCommand('vscode.open', matches[0], {preview:false,preserveFocus:keepFocus})
+      return
+    }
     // dsh labels files under the home dir as "~/dsh/..."; path.isAbsolute
     // says false for "~", so it used to resolve to <workspace>/~/... and
     // miss (workspace findFiles also can't reach ~/.dsh). Expand the
@@ -196,8 +216,11 @@ async function openPlanFromDsh(payload) {
   const md = String((payload && payload.markdown) || '')
   if (!md) { state.log('[planFile] empty markdown — skipped'); return }
   try {
-    const dir = path.join(os.homedir(), '.dsh', 'review', 'plans')
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
+    const remote = remotePut.remoteAuthority()
+    if (remote && !state.hostData) throw Error('未识别远程 DSH 目录')
+    const paths = remote ? path.posix : path
+    const dir = paths.join(state.hostData || path.join(os.homedir(), '.dsh'), 'review', 'plans')
+    if (!remote && !fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true })
     const clean = (s, n) => String(s || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, n)
     const sid = clean((payload && payload.sessionId) || '', 16) ||
       clean(path.basename(String((payload && payload.cwd) || '')), 12) || 'ws'
@@ -206,10 +229,11 @@ async function openPlanFromDsh(payload) {
     const idPart = callId || ('review' + rk)
     const hash = crypto.createHash('sha1').update(md).digest('hex').slice(0, 8)
     const slug = planFileSlug((payload && payload.title) || '')
-    const file = path.join(dir, ['plan', sid, idPart, slug, hash].filter(Boolean).join('-') + '.md')
+    const file = paths.join(dir, ['plan', sid, idPart, slug, hash].filter(Boolean).join('-') + '.md')
     const out = md.endsWith('\n') ? md : md + '\n'
     let action = 'wrote'
-    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === out) action = 'reused'
+    if (remote) await remotePut.put(file, Buffer.from(out))
+    else if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === out) action = 'reused'
     else fs.writeFileSync(file, out)
     state.log('[planFile] ' + action + ' ' + file + ' chars=' + md.length +
       ' title=' + String((payload && payload.title) || '').slice(0, 60))
@@ -312,42 +336,10 @@ let frameBaseUrl = ''
  */
 function setFrameBaseUrl(url) {
   frameBaseUrl = String(url || '')
-  remoteResolvedUrl = '' // invalidate cached resolved URL — the origin changed
 }
 
-function configuredWebUrl() {
-  return frameBaseUrl || String(cfg().get('webUrl') || 'http://127.0.0.1:3080')
-}
-
-/**
- * Resolve the dsh web URL through VS Code's port forwarding so the webview
- * (which renders on the local machine) reaches the REMOTE dsh web server,
- * not a local one. In local mode this is a no-op.
- * `dshReview.webviewUrl` overrides the resolution entirely — set it to a
- * port the user forwards themselves (e.g. an SSH LocalForward into the
- * remote auth proxy), which is sturdier than VS Code's managed tunnels.
- * The resolved URL is cached so reloads don't re-resolve.
- */
-let remoteResolvedUrl = ''
-async function resolvedWebUrl() {
-  const override = String(cfg().get('webviewUrl') || '').trim()
-  if (override) {
-    if (remoteResolvedUrl !== override) {
-      remoteResolvedUrl = override
-      state.log('sidebar url via webviewUrl override ' + override)
-    }
-    return override
-  }
-  if (remoteResolvedUrl) return remoteResolvedUrl
-  const raw = configuredWebUrl()
-  try {
-    const ext = await vscode.env.asExternalUri(vscode.Uri.parse(raw))
-    remoteResolvedUrl = ext.toString(true)
-    return remoteResolvedUrl
-  } catch (e) {
-    return raw
-  }
-}
+// Each window already owns a verified local endpoint, including Remote-SSH.
+async function resolvedWebUrl() { return frameBaseUrl }
 
 /**
  * @returns {Promise<string>} host:port of THIS window's dsh composer (the URL
@@ -750,6 +742,7 @@ function dshWebviewHtml(url, opts) {
     '    vscode.postMessage({ type: "dshWebviewDrop", raws: raws });' +
     '  }, true);' +
     '  window.addEventListener("message", function (event) {' +
+    '    if (event.source && event.source !== window && (event.source !== frame.contentWindow || event.origin !== new URL(frame.src).origin)) return;' +
     '    var msg = event.data;' +
     '    if (!msg) return;' +
     '    if (msg.type === "dshDragOver") {' +
@@ -847,7 +840,7 @@ function reloadDshWebview(force, opts) {
   if (!view) return false
   // Resolve through port forwarding (remote) or use directly (local).
   void resolvedWebUrl().then((url) => {
-    if (state.dshView !== view) return // view changed meanwhile
+    if (!url || url !== frameBaseUrl || state.dshView !== view) return
     view.webview.html = dshWebviewHtml(url, opts)
     state.log('reload sidebar html ' + url)
   })
@@ -1194,19 +1187,18 @@ async function sendAnnoDock(chips) {
   }
 }
 
-function setupDshBrowser(context) {
+function setupDshBrowser(context, connection) {
   extensionContext = context
   iframeChrome = normalizeChrome(context.globalState.get(CHROME_KEY))
   // Deferred housekeeping so it never competes with activation.
   setTimeout(pruneOldReviewLogs, 5000)
   context.subscriptions.push(vscode.commands.registerCommand('dshReview.reloadSidebar', () => {
     state.log('reloadSidebar command')
-    reloadDshWebview(true)
+    return connection.open()
   }))
 
   context.subscriptions.push(vscode.window.registerWebviewViewProvider('dshReview.dshWebview', {
     async resolveWebviewView(view) {
-      const url = await resolvedWebUrl()
       view.webview.options = {
         enableScripts: true,
         enableCommandUris: ['dshReview.reloadSidebar'],
@@ -1215,6 +1207,11 @@ function setupDshBrowser(context) {
       view.description = ''
 
       view.webview.onDidReceiveMessage((msg) => {
+        if (!msg) return
+        if (!connection.active()) {
+          if (msg.type === 'setup') void connection.handle(msg.action)
+          return
+        }
         if (msg.type === 'dshClientBuild') {
           state.log('[client] 正在运行的 dsh 客户端构建 = ' + String(msg.version || '?'))
           return
@@ -1456,9 +1453,7 @@ function setupDshBrowser(context) {
 
       state.dshView = view
       state.dshVisible = !!view.visible
-      state.log('sidebar html ' + url)
-      view.webview.html = dshWebviewHtml(url)
-      postScope(view)
+      void connection.open().then(() => { if (state.dshView === view && connection.active()) postScope(view) })
       view.onDidChangeVisibility(() => {
         state.dshVisible = !!view.visible
       })

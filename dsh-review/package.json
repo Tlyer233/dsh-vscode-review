@@ -1,6 +1,6 @@
 {
   "name": "dsh-review",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "dsh review: VS Code sidebar bridge, chips, jobs & settings",
   "license": "MIT",
   "type": "module",
@@ -34,5 +34,8 @@
         "@deepseek-ai/dsh-client-ui-settings-plugins"
       ]
     }
+  },
+  "engines": {
+    "dsh": "0.2.2-rc.1"
   }
 }

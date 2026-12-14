@@ -113,7 +113,21 @@ function startAuthProxy(opts) {
    * @param {http.IncomingMessage} req
    * @param {http.ServerResponse} res
    */
+  // The private bridge only accepts requests to this window's forwarded loopback address.
+  const allowed = req => {
+    if (!opts.windowPort) return true
+    const expected = '127.0.0.1:' + opts.windowPort
+    return req.headers.host === expected &&
+      (!req.headers.origin || req.headers.origin === 'http://' + expected) &&
+      !(req.headers['sec-fetch-site'] === 'cross-site' && req.headers['sec-fetch-dest'] !== 'iframe')
+  }
   const forward = (req, res) => {
+    if (!allowed(req)) { res.writeHead(403); res.end(); return }
+    if (opts.proof && req.url === '/.well-known/dsh-review-window') {
+      res.writeHead(200, { 'cache-control': 'no-store' })
+      res.end(opts.proof)
+      return
+    }
     const headers = Object.assign({}, req.headers)
     if (cookie) headers.cookie = cookie
     // 0.1.63: the sidebar webview keeps Electron's persistent cache, and after an upgrade it
@@ -166,6 +180,7 @@ function startAuthProxy(opts) {
 
     // Upgrades (the Remote stream WebSocket) pass through with the same cookie.
     candidate.on('upgrade', (req, socket, head) => {
+      if (!allowed(req)) { socket.destroy(); return }
       const up = net.connect(targetPort, targetHost, () => {
         const headers = Object.assign({}, req.headers)
         if (cookie) headers.cookie = cookie
@@ -185,15 +200,16 @@ function startAuthProxy(opts) {
     candidate.once('error', (e) => {
       try { candidate.close() } catch { /* noop */ }
       if (closed) return
-      if (e && e.code === 'EADDRINUSE' && left > 0) {
+      if (!opts.windowPort && e && e.code === 'EADDRINUSE' && left > 0) {
         log('port ' + String(port) + ' busy, trying ' + String(port + 1))
         attempt(port + 1, left - 1)
         return
       }
+      opts.onError?.(e)
       log('listen failed: ' + String((e && e.message) || e))
     })
 
-    candidate.listen(port, listenHost, () => {
+    candidate.listen(opts.socketPath ? { path: opts.socketPath } : { port, host: listenHost }, () => {
       if (closed) {
         try { candidate.close() } catch { /* noop */ }
         return
@@ -206,6 +222,7 @@ function startAuthProxy(opts) {
       } catch (e) {
         log('cannot mint session cookie: ' + String((e && e.message) || e))
       }
+      opts.onListening?.()
       log('listening on ' + url + ' -> ' + targetAuthority)
       // A user-pinned forward (SSH LocalForward) targets the preferred port,
       // so when another window's proxy vacates it, climb back. Only sane for

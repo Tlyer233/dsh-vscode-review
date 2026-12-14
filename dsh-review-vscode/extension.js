@@ -5,15 +5,13 @@ const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
 const {
-  setLog, setupDshBrowser, sendRefsToDsh, sendAnnoDock, state: dshState, setFrameBaseUrl, reloadDshWebview,
+  setLog, setupDshBrowser, sendRefsToDsh, sendAnnoDock, state: dshState,
   dshComposerHostPort,
   dshComposerBootId,
 } = require('./lib/dsh-browser.js')
 const { AnnoDriver } = require('./lib/anno-cdp.js')
 const annoHeap = require('./lib/anno-heap.js')
-const { restartDsh, restartDshProxy, restartDshBili, restartDshAtUrl, stopDsh, dshPort } = require('./lib/dsh-process.js')
-const { startAuthProxy } = require('./lib/dsh-auth-proxy.js')
-const { connectDshJobs } = require('./lib/dsh-jobs.js')
+const { installWorkspace } = require('./lib/workspace')
 const wbPaths = require('./lib/workbench.js')
 
 /**
@@ -50,10 +48,6 @@ function activate(context) {
       ' | CDP9223+Copilot=local-side ' + (rn ? '(ui-forced)' : '(native)') +
       (ws0 ? ' | ws=' + ws0.uri.scheme + '://' + (ws0.uri.authority || 'local') + ws0.uri.path : ' | no-ws'))
   } catch (e) { log.appendLine('[env] remoteName check failed: ' + String(e).slice(0, 90)) }
-  // Interface-bound proxy serving the sidebar through a direct URL that
-  // `dshReview.setDshUrl` pinned (webviewUrl host is a real network IP).
-  let directProxy = null
-
   // Surface async pipeline failures (e.g. unhandled promise rejections) in this channel.
   try {
     process.on('unhandledRejection', (reason) => {
@@ -61,67 +55,8 @@ function activate(context) {
     })
   } catch { /* non-node host */ }
 
-  // dsh web now requires a browser session, and the sidebar iframe cannot carry
-  // its SameSite=Strict cookie (cross-site vscode-webview parent). Serve the
-  // sidebar through a local cookie-injecting proxy instead.
-  try {
-    const authProxyPort = Number(vscode.workspace.getConfiguration('dshReview').get('authProxyPort')) || 3081
-    const authProxy = startAuthProxy({
-      listenPort: authProxyPort,
-      targetPort: dshPort(),
-      log: (msg) => {
-        log.appendLine('[auth-proxy] ' + msg)
-        if (/^listen failed/.test(msg)) setFrameBaseUrl('')
-        if (/^listening on/.test(msg)) {
-          setFrameBaseUrl(authProxy.url)
-          reloadDshWebview(true)
-        }
-      },
-    })
-    context.subscriptions.push({ dispose: () => authProxy.close() })
-  } catch (e) {
-    log.appendLine('[auth-proxy] start failed: ' + String((e && e.message) || e))
-  }
-
-  // A direct URL pinned by `dshReview.setDshUrl` (host is a real interface IP,
-  // proxy on port+2) has to be re-served after every extension-host restart.
-  try {
-    const dconf = vscode.workspace.getConfiguration('dshReview')
-    const wv = String(dconf.get('webviewUrl') || '').trim()
-    const wu = String(dconf.get('webUrl') || '').trim()
-    if (wv && wu) {
-      const vw = new URL(wv)
-      const tw = new URL(wu)
-      const lh = vw.hostname
-      if (/^\d+\.\d+\.\d+\.\d+$/.test(lh) && lh !== '127.0.0.1' && Number(vw.port)) {
-        directProxy = startAuthProxy({
-          listenHost: lh, listenPort: Number(vw.port),
-          targetHost: tw.hostname, targetPort: Number(tw.port) || 80,
-          log: (msg) => log.appendLine('[direct-proxy] ' + msg),
-        })
-        context.subscriptions.push({ dispose: () => { try { directProxy && directProxy.close() } catch { /* noop */ } } })
-        setFrameBaseUrl('')
-      }
-    }
-  } catch (e) {
-    log.appendLine('[direct-proxy] start failed: ' + String((e && e.message) || e))
-  }
-
-  // Background dsh jobs → read-only VSCode terminals (SSE) + kill by id.
-  try {
-    const jobsBridge = connectDshJobs({ log: (msg) => log.appendLine('[dsh-jobs] ' + msg) })
-    context.subscriptions.push({ dispose: () => jobsBridge.disconnect() })
-    context.subscriptions.push(vscode.commands.registerCommand('dshReview.killDshJob', async (idArg) => {
-      let id = typeof idArg === 'string' && idArg ? idArg : null
-      if (!id) id = jobsBridge.killActive()
-      if (!id) id = await vscode.window.showInputBox({ prompt: 'dsh job id to kill', placeHolder: 'e.g. bash-1' })
-      if (id) jobsBridge.kill(id)
-    }))
-  } catch (e) {
-    log.appendLine('[dsh-jobs] start failed: ' + String((e && e.message) || e))
-  }
-
-  setupDshBrowser(context)
+  const connection = installWorkspace(context, msg => log.appendLine('[workspace] ' + msg))
+  setupDshBrowser(context, connection)
 
   // (2.1.23) Authoritative review settings pushed by the dsh client over the
   // webview channel (see postReviewSettings in dsh-review/client.js). The card
@@ -243,64 +178,6 @@ function activate(context) {
     const v = dshState.dshView
     if (v && typeof v.show === 'function') {
       try { v.show(!ok) } catch (e) { /* noop */ }
-    }
-  }))
-
-  context.subscriptions.push(vscode.commands.registerCommand('dshReview.restartDsh', () => restartDsh()))
-  context.subscriptions.push(vscode.commands.registerCommand('dshReview.stopDsh', () => stopDsh()))
-  context.subscriptions.push(vscode.commands.registerCommand('dshReview.restartDshProxy', () => restartDshProxy()))
-  context.subscriptions.push(vscode.commands.registerCommand('dshReview.restartDshBili', () => restartDshBili()))
-
-  // Point the sidebar at an explicit dsh URL (host:port). A literal non-loopback
-  // IPv4 (e.g. a Tailscale address) makes dsh bind that interface with
-  // `dsh web --host`, and a cookie-injecting proxy is bound to the same
-  // interface on port+2, so the Mac-side webview reaches everything directly —
-  // no VS Code tunnel, no SSH forward. A loopback host restores the standard
-  // auto-resolved proxy mode.
-  context.subscriptions.push(vscode.commands.registerCommand('dshReview.setDshUrl', async () => {
-    const conf = vscode.workspace.getConfiguration('dshReview')
-    const current = String(conf.get('webviewUrl') || conf.get('webUrl') || '')
-    let picked = await vscode.window.showInputBox({
-      title: 'dsh: 侧栏 dsh 网址（输入后重启该地址的 dsh）',
-      prompt: '例 100.85.98.34:3080（直连）或 3080（本机回环）；留空回车取消',
-      value: current,
-      ignoreFocusOut: true,
-    })
-    picked = String(picked || '').trim()
-    if (!picked) return
-    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(picked)) picked = 'http://' + picked
-    let u
-    try { u = new URL(picked) } catch {
-      vscode.window.showErrorMessage('dshReview: 无效网址 ' + picked)
-      return
-    }
-    const host = u.hostname
-    const port = Number(u.port) || 3080
-    const target = u.protocol + '//' + host + ':' + String(port)
-    const loopback = host === '127.0.0.1' || host === 'localhost' || host === '::1'
-    const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(host)
-    if (directProxy) { try { directProxy.close() } catch { /* noop */ } directProxy = null }
-    try {
-      await conf.update('webUrl', target, vscode.ConfigurationTarget.Machine)
-      await conf.update('webviewUrl', (!loopback && isIp) ? 'http://' + host + ':' + String(port + 2) : '', vscode.ConfigurationTarget.Machine)
-    } catch (e) {
-      log.appendLine('setDshUrl settings update failed: ' + (e && e.message || e))
-    }
-    await restartDshAtUrl(target)
-    if (!loopback && isIp) {
-      try {
-        directProxy = startAuthProxy({
-          listenHost: host, listenPort: port + 2,
-          targetHost: host, targetPort: port,
-          log: (msg) => log.appendLine('[direct-proxy] ' + msg),
-        })
-        context.subscriptions.push({ dispose: () => { try { directProxy && directProxy.close() } catch { /* noop */ } } })
-        // The restart's reload happened before the proxy was up; redo it now.
-        reloadDshWebview(true)
-      } catch (e) {
-        log.appendLine('setDshUrl direct proxy failed: ' + (e && e.message || e))
-        vscode.window.showErrorMessage('dshReview: 直连代理启动失败 ' + String((e && e.message) || e))
-      }
     }
   }))
 
@@ -589,9 +466,11 @@ function annoReturnIfIdle() {
       const targets = await new Promise((resolve, reject) => {
         http.get('http://127.0.0.1:' + port + '/json', (r) => { let d = ''; r.on('data', (c) => (d += c)); r.on('end', () => { try { resolve(JSON.parse(d)) } catch (e) { reject(e) } }) }).on('error', reject)
       })
-      const base = String(vscode.workspace.getConfiguration('dshReview').get('webviewUrl') || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '')
-      const cand = targets.filter((x) => (x.type === 'page' || x.type === 'iframe') && /127\.0\.0\.1:308\d|localhost:308\d/.test(x.url || '') && !/workspace|editor/.test(x.title || ''))
-      const pick = cand[0]
+      const targetHost = await dshComposerHostPort()
+      if (!targetHost) return
+      const pick = targets.find(x => (x.type === 'page' || x.type === 'iframe') &&
+        String(x.url || '').startsWith('http://' + targetHost + '/') &&
+        String(x.url || '').includes('_dshVscode=' + dshComposerBootId()))
       if (!pick) return
       const ws = new WebSocket(pick.webSocketDebuggerUrl)
       await new Promise((resolve, reject) => { ws.on('open', resolve); ws.on('error', reject); setTimeout(() => reject(new Error('to')), 1500) })
