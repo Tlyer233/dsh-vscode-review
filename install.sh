@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One-click install: dsh plugin + VS Code extension + editorInsets argv.json
+# One-click install: dsh plugin + VS Code extension + CDP argv.json
 # Idempotent: safe to re-run. Replaces the current dsh-review VS Code extension.
 set -euo pipefail
 
@@ -13,83 +13,35 @@ VSCODE_EXT_DIR="${VSCODE_EXTENSIONS_DIR:-$HOME/.vscode/extensions}"
 die() { echo "ERROR: $*" >&2; exit 1; }
 need() { command -v "$1" >/dev/null 2>&1 || die "missing command: $1"; }
 
-# Write EXT_ID into argv.json enable-proposed-api (keeps comments / other ids).
-# No-op if already listed.
-merge_argv() {
+# Remove EXT_ID from argv.json enable-proposed-api (editorInsets was retired).
+# Leaves comments and other extension ids untouched.
+unmerge_argv() {
   local file="$1"
-  mkdir -p "$(dirname "$file")"
-  if [ ! -f "$file" ]; then
-    printf '{\n\t"enable-proposed-api": ["%s"]\n}\n' "$EXT_ID" > "$file"
-    echo "created $file"
-    return
-  fi
-
+  [ -f "$file" ] || return 0
   if command -v python3 >/dev/null 2>&1; then
     local st=0
     python3 - "$file" "$EXT_ID" <<'PY' || st=$?
 import pathlib, re, json, sys
 path = pathlib.Path(sys.argv[1])
-ext_id = sys.argv[2]
+drop = {sys.argv[2]}
 text = path.read_text(encoding="utf-8")
 m = re.search(r'"enable-proposed-api"\s*:\s*(\[[^\]]*\])', text)
-if m:
-    arr = json.loads(m.group(1))
-    cleaned = []
-    for item in arr:
-        if item not in cleaned:
-            cleaned.append(item)
-    if ext_id not in cleaned:
-        cleaned.append(ext_id)
-    if cleaned != arr:
-        text = text[: m.start(1)] + json.dumps(cleaned) + text[m.end(1) :]
-        path.write_text(text, encoding="utf-8")
-        sys.exit(0)
+if not m:
     sys.exit(3)
-sys.exit(2)
+arr = json.loads(m.group(1))
+if not isinstance(arr, list):
+    sys.exit(3)
+cleaned = [x for x in arr if x not in drop]
+if cleaned == arr:
+    sys.exit(3)
+text = text[: m.start(1)] + json.dumps(cleaned) + text[m.end(1) :]
+path.write_text(text, encoding="utf-8")
+sys.exit(0)
 PY
     if [ "$st" -eq 0 ]; then
-      echo "updated $file"
-      return
-    fi
-    if [ "$st" -eq 3 ]; then
-      echo "already listed in $file"
-      return
+      echo "removed stale enable-proposed-api in $file"
     fi
   fi
-
-  if grep -Fq "$EXT_ID" "$file"; then
-    echo "already listed in $file"
-    return
-  fi
-
-  local tmp="${file}.tmp"
-  if grep -q '"enable-proposed-api"' "$file"; then
-    awk -v id="$EXT_ID" '
-      BEGIN { done=0 }
-      {
-        if (!done && $0 ~ /"enable-proposed-api"[[:space:]]*:[[:space:]]*\[/) {
-          if (index($0, "\"" id "\"") == 0) sub(/\[/, "[\"" id "\", ")
-          done=1
-        }
-        print
-      }
-    ' "$file" > "$tmp"
-  else
-    awk -v id="$EXT_ID" '
-      BEGIN { done=0 }
-      {
-        if (!done && index($0, "{") > 0) {
-          print
-          print "\t\"enable-proposed-api\": [\"" id "\"],"
-          done=1
-          next
-        }
-        print
-      }
-    ' "$file" > "$tmp"
-  fi
-  mv "$tmp" "$file"
-  echo "updated $file"
 }
 
 # Write "remote-debugging-port" into argv.json (the element-annotation CDP channel).
@@ -97,7 +49,12 @@ PY
 merge_cdp_port() {
   local file="$1"
   local port="${CDP_PORT:-9223}"
-  [ -f "$file" ] || return 0
+  if [ ! -f "$file" ]; then
+    mkdir -p "$(dirname "$file")"
+    printf '{\n\t"remote-debugging-port": "%s"\n}\n' "$port" > "$file"
+    echo "created $file (remote-debugging-port=$port)"
+    return 0
+  fi
   if grep -q '"remote-debugging-port"' "$file"; then
     echo "remote-debugging-port already set in $file"
     return 0
@@ -281,29 +238,22 @@ install_dsh_plugin() {
   done
 }
 
-# Drop leftover shadow commits + pending hashes (blob/commit mix breaks review).
-# Matches dsh-review/shadow.js ensureShadowRepo identity.
-reset_shadow_store() {
+# Migrate settings.json out of legacy shadow/ and delete shadow git + pending.
+cleanup_legacy_shadow() {
   local home="${DSH_HOME:-$HOME/.dsh}"
-  local root="$home/review/shadow"
-  local gitdir="$root/repo.git"
-  local pend="$root/pending"
-  need git
-  mkdir -p "$pend"
-  rm -rf "$gitdir"
-  git init --bare --template= "$gitdir"
-  git --git-dir="$gitdir" config commit.gpgSign false
-  git --git-dir="$gitdir" config user.name dsh-shadow
-  git --git-dir="$gitdir" config user.email shadow@localhost
-  rm -f "$root"/.index-*
-  local f
-  shopt -s nullglob
-  for f in "$pend"/*.json; do
-    printf '[]\n' > "$f"
-  done
-  shopt -u nullglob
-  echo "reset shadow git $gitdir"
-  echo "emptied pending $pend/*.json"
+  local rev="$home/review"
+  local shadow="$rev/shadow"
+  if [ -f "$shadow/settings.json" ] && [ ! -f "$rev/settings.json" ]; then
+    mkdir -p "$rev"
+    cp "$shadow/settings.json" "$rev/settings.json"
+    echo "migrated settings.json to $rev/settings.json"
+  fi
+  if [ -d "$shadow" ]; then
+    rm -rf "$shadow"
+    echo "removed legacy shadow store $shadow"
+  else
+    echo "no legacy shadow store at $shadow"
+  fi
 }
 
 # 0.1.24: drop keybindings.json rows that can never fire, so the extension's own
@@ -468,34 +418,33 @@ echo "=== [2/4] Install VS Code extension ==="
 install_vscode_extension
 prune_stale_dsh_keybindings
 
-echo "=== [3/4] Enable editorInsets + CDP port in VS Code argv.json ==="
-merge_argv "$HOME/.vscode/argv.json"
+echo "=== [3/4] Configure CDP port & clean legacy proposed-api in VS Code argv.json ==="
+unmerge_argv "$HOME/.vscode/argv.json"
 merge_cdp_port "$HOME/.vscode/argv.json"
 case "$(uname -s)" in
   Darwin)
-    merge_argv "$HOME/Library/Application Support/Code/argv.json"
+    unmerge_argv "$HOME/Library/Application Support/Code/argv.json"
     merge_cdp_port "$HOME/Library/Application Support/Code/argv.json"
     if [ -d "$HOME/Library/Application Support/Code - Insiders" ]; then
-      merge_argv "$HOME/Library/Application Support/Code - Insiders/argv.json"
+      unmerge_argv "$HOME/Library/Application Support/Code - Insiders/argv.json"
       merge_cdp_port "$HOME/Library/Application Support/Code - Insiders/argv.json"
     fi
     ;;
   Linux)
-    merge_argv "${XDG_CONFIG_HOME:-$HOME/.config}/Code/argv.json"
+    unmerge_argv "${XDG_CONFIG_HOME:-$HOME/.config}/Code/argv.json"
     merge_cdp_port "${XDG_CONFIG_HOME:-$HOME/.config}/Code/argv.json"
     ;;
 esac
 
-echo "=== [4/4] Reset dsh-review shadow git ==="
-reset_shadow_store
+echo "=== [4/4] Migrate settings & remove legacy shadow git ==="
+cleanup_legacy_shadow
 
 echo "=== Done ==="
 echo "1. Completely quit VS Code (Cmd+Q), then reopen from Dock."
 echo "2. Restart dsh web (or use the sidebar Restart button)."
-echo "3. Shadow store was wiped (repo.git + pending/*.json). Unreviewed diffs are gone."
+echo "3. Legacy shadow git/pending store removed; settings live in ~/.dsh/review/settings.json."
 echo "3b. 元素批注(→dsh) 走 CDP：已把 \"remote-debugging-port\": \"9223\" 写进 argv.json，"
 echo "    Cmd+Q 重启后，以后照正常方式（Dock/图标）启动即可，无需命令行参数。"
 echo "    验证: curl -s http://127.0.0.1:9223/json/list"
-echo "editorInsets argv.json id: $EXT_ID"
 echo "dsh-review is copied into ~/.dsh/profiles/web (source folder can be deleted)."
 echo "Re-run this script to upgrade both the dsh plugin and the VS Code extension."

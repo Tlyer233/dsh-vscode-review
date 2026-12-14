@@ -1,7 +1,7 @@
 {
   "name": "dsh-review",
-  "version": "2.1.31",
-  "description": "dsh review: shadow git + pending for VS Code inline review",
+  "version": "2.2.0",
+  "description": "dsh review: VS Code sidebar bridge, chips, jobs & settings",
   "license": "MIT",
   "type": "module",
   "main": "./index.js",
@@ -18,11 +18,7 @@
     "index.js",
     "jobs.js",
     "client.js",
-    "pending.js",
-    "shadow.js",
     "workbench.js",
-    "lockfile.js",
-    "maintain.js",
     "cordis.patch.yml"
   ],
   "dsh": {

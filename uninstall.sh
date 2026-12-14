@@ -137,8 +137,10 @@ case "$(uname -s)" in
     ;;
 esac
 
-echo "=== [4/4] Remove shadow store ==="
-SHADOW="${DSH_HOME:-$HOME/.dsh}/review/shadow"
+echo "=== [4/4] Remove review state & legacy shadow store ==="
+REV="${DSH_HOME:-$HOME/.dsh}/review"
+rm -f "$REV/settings.json"
+SHADOW="$REV/shadow"
 if [ -d "$SHADOW" ]; then
   rm -rf "$SHADOW"
   echo "removed $SHADOW"

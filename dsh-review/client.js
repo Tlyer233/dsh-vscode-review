@@ -1,4 +1,4 @@
-// dsh-review client (bridge + chips; dock UI kept for chip pipeline parity)
+// dsh-review client (VS Code iframe bridge + chips)
 
 window.__ModuleLoader__.load({
   id: "dsh-review",
@@ -10,52 +10,6 @@ window.__ModuleLoader__.load({
     const { createElement: h, useState, useEffect, useCallback, useRef, useSyncExternalStore } = React;
 
     const REF_SOURCE = "vscode-ref";
-
-    // Dock op icons (from icon.md) — fill via currentColor so row tint applies.
-    const OP_ICON_EDIT = "M684.202667 117.248c15.893333-15.872 42.154667-15.36 58.922666 1.408l90.517334 90.517333c16.661333 16.661333 17.344 42.986667 1.429333 58.922667l-445.653333 445.653333c-7.936 7.914667-23.104 16.746667-34.218667 19.776l-143.701333 39.253334c-21.909333 5.994667-35.114667-7.104-29.568-28.949334l37.248-146.773333c2.773333-10.944 11.562667-26.346667 19.392-34.176l445.653333-445.653333zM268.736 593.066667c-2.901333 2.901333-8.106667 12.074667-9.130667 16.021333l-29.12 114.773333 111.957334-30.570666c4.437333-1.216 13.632-6.549333 16.810666-9.728l445.653334-445.653334-90.517334-90.496-445.653333 445.653334zM682.794667 178.986667l90.517333 90.517333-30.186667 30.186667-90.496-90.517334 30.165334-30.165333z m-362.026667 362.048l90.496 90.517333-30.165333 30.165333-90.517334-90.496 30.165334-30.186666zM170.666667 874.666667c0-11.776 9.429333-21.333333 21.461333-21.333334h661.077333a21.333333 21.333333 0 1 1 0 42.666667H192.128A21.333333 21.333333 0 0 1 170.666667 874.666667z";
-    const OP_ICON_CREATE = "M465.454545 465.454545V139.636364a46.545455 46.545455 0 0 1 93.09091 0v325.818181h325.818181a46.545455 46.545455 0 0 1 0 93.09091H558.545455v325.818181a46.545455 46.545455 0 0 1-93.09091 0V558.545455H139.636364a46.545455 46.545455 0 0 1 0-93.09091z";
-    const OP_ICON_DELETE_A = "M832 1024H192V288h64v672h512V288h64v736zM128 160h768v64H128z";
-    const OP_ICON_DELETE_B = "M672 224H352V0h320z m-256-64h192V64h-192zM384 384h64v448h-64zM576 384h64v448h-64z";
-
-    /**
-     * Small SVG glyph for dock row operation.
-     * @param {string} op create|edit|delete
-     * @param {string} color css color
-     */
-    function OpIcon(op, color) {
-      const kids = op === "delete"
-        ? [
-          h("path", { key: "a", d: OP_ICON_DELETE_A, fill: "currentColor" }),
-          h("path", { key: "b", d: OP_ICON_DELETE_B, fill: "currentColor" }),
-        ]
-        : [
-          h("path", {
-            key: "p",
-            d: op === "create" ? OP_ICON_CREATE : OP_ICON_EDIT,
-            fill: "currentColor",
-          }),
-        ];
-      return h("span", {
-        title: op,
-        style: {
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          width: "14px",
-          height: "14px",
-          color: color,
-          flex: "none",
-        },
-      },
-        h("svg", {
-          viewBox: "0 0 1024 1024",
-          width: "14",
-          height: "14",
-          "aria-hidden": "true",
-          style: { display: "block" },
-        }, kids)
-      );
-    }
     let inputHub = null;
     let conversationApi = null;
     let refSourceRegistered = false;
@@ -477,18 +431,6 @@ window.__ModuleLoader__.load({
 
     function scopeIsActive() {
       return vscodeScopePaths.length > 0 || vscodeScopeRawPaths.length > 0;
-    }
-
-    /**
-     * Dock / session gate (STRICT):
-     *   current dsh session workbench ∈ VS Code window folders
-     * Empty session cwd → no match (do not show dock).
-     */
-    function workbenchMatches(sessionWorkbench) {
-      if (!scopeIsActive()) return false;
-      const wb = normalizeScopePath(sessionWorkbench || "");
-      if (!wb) return false;
-      return scopePathAllowed(wb);
     }
 
     function setVscodeScope(paths, rawPaths) {
@@ -1008,44 +950,6 @@ window.__ModuleLoader__.load({
       ].join("");
     }
 
-    // Fast hover bubble for truncated paths. Native title tooltips are too
-    // slow in the VS Code webview; this one appears on mouseenter and is
-    // fixed-positioned so scroll containers never clip it.
-    function HoverTip(props) {
-      const [tip, setTip] = useState(null);
-      const text = String(props.text || "");
-      return h("span", {
-        onMouseEnter: function (event) {
-          if (text === "") return;
-          const r = event.currentTarget.getBoundingClientRect();
-          setTip({ x: r.left, y: r.bottom + 4 });
-        },
-        onMouseLeave: function () { setTip(null); },
-        style: { display: "block", width: "100%", minWidth: 0, maxWidth: "100%", overflow: "hidden" },
-      },
-        props.children,
-        tip ? h("div", {
-          style: {
-            position: "fixed",
-            left: Math.min(tip.x, Math.max(8, (typeof window !== "undefined" ? window.innerWidth : 1200) - 350)),
-            top: Math.min(tip.y, Math.max(8, (typeof window !== "undefined" ? window.innerHeight : 900) - 80)),
-            zIndex: 99999,
-            maxWidth: "340px",
-            padding: "6px 8px",
-            background: "var(--dsh-color-surface-elevated, #1f1f1f)",
-            color: "var(--dsh-color-text, #fff)",
-            border: "1px solid var(--dsh-color-border, #80808059)",
-            borderRadius: "8px",
-            fontSize: "12px",
-            lineHeight: "1.5",
-            wordBreak: "break-all",
-            boxShadow: "0 4px 12px #0000004d",
-            pointerEvents: "none",
-          },
-        }, text) : null
-      );
-    }
-
     /**
      * @returns {boolean} true once the live 设置 snapshot has landed.
      * @description dsh settings-scope lifecycle is 'loading' → 'ready'/'unavailable'
@@ -1062,13 +966,13 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * @returns {{ enabled: boolean, fileSend: string, snippetSend: string, sidebarSide: string, sidebarFloat: boolean, jobsTerminal: boolean, scopeFilter: boolean, autoWorkspace: boolean, openFilesInVscode: boolean, annotationToDsh: boolean }}
-     * @description Live 设置 → 代码审查 values; defaults if the scope is not ready.
+     * @returns {{ fileSend: string, snippetSend: string, sidebarSide: string, sidebarFloat: boolean, jobsTerminal: boolean, scopeFilter: boolean, autoWorkspace: boolean, openFilesInVscode: boolean, annotationToDsh: boolean, annoHeapBridge: boolean }}
+     * @description Live 设置 → 插件配置 values; defaults if the scope is not ready.
      */
     function getReviewSettings() {
       // Default to pointer: matches the user's persisted yaml choice; fence
       // is only used when the live scope explicitly says fence.
-      const d = { enabled: true, fileSend: "path", snippetSend: "pointer", sidebarSide: "left", sidebarFloat: true, jobsTerminal: false, scopeFilter: true, autoWorkspace: true, openFilesInVscode: true, annotationToDsh: true, annoHeapBridge: true };
+      const d = { fileSend: "path", snippetSend: "pointer", sidebarSide: "left", sidebarFloat: true, jobsTerminal: false, scopeFilter: true, autoWorkspace: true, openFilesInVscode: true, annotationToDsh: true, annoHeapBridge: true };
       if (!reviewSettingsScope || typeof reviewSettingsScope.getSnapshot !== "function") return d;
       const snap = reviewSettingsScope.getSnapshot();
       const val = snap && snap.value;
@@ -1078,7 +982,6 @@ window.__ModuleLoader__.load({
       if (!val || typeof val !== "object") return d;
       const v = val;
       return {
-        enabled: v.enabled !== false,
         fileSend: v.fileSend === "prefixed" ? "prefixed" : "path",
         snippetSend: v.snippetSend === "pointer" ? "pointer" : "fence",
         sidebarSide: v.sidebarSide === "right" ? "right" : "left",
@@ -1334,34 +1237,11 @@ window.__ModuleLoader__.load({
     }
 
     function ReviewChangesDock(props) {
-      const [entries, setEntries] = useState([]);
-      const [collapsed, setCollapsed] = useState(true);
-      const [inVSCodeIframe, setInVSCodeIframe] = useState(false);
-      const [scopeVersion, setScopeVersion] = useState(0);
-      const [allBusy, setAllBusy] = useState(false);
-      // Reset the all-accept/reject busy latch whenever pending changes.
-      useEffect(() => { setAllBusy(false); }, [entries]);
-
-      // The dock slot is session-scoped and receives the framework standard
-      // kit. Resolve the CURRENT workspace path: prefer the workspace that
-      // accounts this session, then fall back to the session summary cwd.
+      // Headless dock slot: mounts the VS Code iframe bridge (chips, paste,
+      // drag/drop, zoom, focus handoff) with no Review Changes UI.
       const sessionId = props && props.sessionId;
       const sessionIdRef = useRef(sessionId);
       sessionIdRef.current = sessionId;
-      const sessionCwd = props && props.useSessions
-        ? props.useSessions(function (s) { return s.byId && s.byId[sessionId] ? s.byId[sessionId].cwd : undefined; })
-        : undefined;
-      const workspacePath = props && props.useWorkspaces
-        ? props.useWorkspaces(function (s) {
-          var items = s && s.items ? s.items : [];
-          for (var i = 0; i < items.length; i++) {
-            var ids = items[i].sessionIds || [];
-            if (ids.indexOf(sessionId) >= 0) return items[i].path;
-          }
-          return undefined;
-        })
-        : undefined;
-      const workbench = workspacePath || sessionCwd || "";
 
       // Bridge from the VS Code sidebar webview: insert text at the current
       // cursor of the dsh composer. Cross-origin, so the parent webview posts
@@ -2436,7 +2316,6 @@ window.__ModuleLoader__.load({
           }
           if (msg.type === "dshBridgeAck") {
             bridgeActive = true;
-            setInVSCodeIframe(true);
             if (bridgeTimer !== null) { clearInterval(bridgeTimer); bridgeTimer = null; }
             console.log("[dsh-review] VSCode bridge handshake ok");
             reportActivity();
@@ -2463,11 +2342,7 @@ window.__ModuleLoader__.load({
             applyZoom();
             return;
           }
-          // dshSetScope is handled in apply() (always-on); do not require Dock mount.
-          if (msg.type === "dshPendingUpdated") {
-            setEntries(Array.isArray(msg.entries) ? msg.entries.filter(Boolean) : []);
-            return;
-          }
+          // dshSetScope is handled in apply() (always-on).
           if (msg.type === "dshInsertText" && typeof msg.text === "string") {
             // Explicit VSCode action: always the composer, never a settings
             // input; append to draft only when no composer has been focused.
@@ -3160,18 +3035,11 @@ window.__ModuleLoader__.load({
         // Keep a prior handshake across React remounts (inputActions identity
         // used to tear down the effect and wipe bridgeActive, so ack never stuck).
         if (bridgeActive) {
-          setInVSCodeIframe(true);
           installClipboardBridge();
         } else {
           bridgeTimer = window.setInterval(announceBridge, 500);
           announceBridge();
         }
-
-        // Re-render dock gate when apply()-level setScope updates the whitelist.
-        function onScopeChanged() {
-          setScopeVersion(function (n) { return n + 1; });
-        }
-        scopeChangeListeners.push(onScopeChanged);
 
         window.addEventListener("message", onBridgeMessage);
         document.addEventListener("click", onExternalClick, true);
@@ -3192,8 +3060,6 @@ window.__ModuleLoader__.load({
         return () => {
           if (bridgeTimer !== null) { clearInterval(bridgeTimer); bridgeTimer = null; }
           // Do NOT clear bridgeActive — remount must not drop the handshake.
-          const idx = scopeChangeListeners.indexOf(onScopeChanged);
-          if (idx >= 0) scopeChangeListeners.splice(idx, 1);
           window.removeEventListener("message", onBridgeMessage);
           document.removeEventListener("click", onExternalClick, true);
           document.removeEventListener("keydown", onKeydown, true);
@@ -3213,179 +3079,7 @@ window.__ModuleLoader__.load({
         };
       }, []);
 
-      const match = workbenchMatches(workbench);
-      const showDock = inVSCodeIframe && match;
-
-      // Mount / become eligible: ask VS Code for pending once (covers reopen).
-      useEffect(() => {
-        if (!showDock) return;
-        try { window.parent.postMessage({ type: "dshPendingRequest" }, "*"); } catch (err) { /* noop */ }
-      }, [showDock, scopeVersion]);
-
-      if (!showDock) return null;
-
-      // Rows already filtered by VS Code to this window's workbenches; further
-      // restrict to the CURRENT session workbench (exact path).
-      const live = entries.filter(function (e) {
-        if (!e || !e.filePath) return false;
-        if (!e.workbench) return false;
-        return normalizeScopePath(e.workbench) === normalizeScopePath(workbench);
-      });
-
-      // Theme-agnostic palette: every colour is read from the active DSH theme
-      // (--dsw-alias-*, the same token layer the built-in palettes and
-      // dsh-claude-style override), so light/dark switching and third-party
-      // themes recolour the dock with no per-theme branch and no hardcoded hex.
-      // Accept/reject are a translucent tint of the theme's success/error hue:
-      // a 18% wash composites legibly over both warm-black and white surfaces.
-      const dockBg = "var(--dsw-alias-bg-layer-2, var(--dsw-specific-tip, transparent))";
-      const dockBorder = "1px solid var(--dsw-alias-border-l1, #80808059)";
-      const dockTextColor = "var(--dsw-alias-label-primary, inherit)";
-      const acceptFg = "var(--dsw-alias-state-success-primary, #3fb950)";
-      const rejectFg = "var(--dsw-alias-state-error-primary, #f85149)";
-      const acceptBg = "color-mix(in srgb, " + acceptFg + " 18%, transparent)";
-      const rejectBg = "color-mix(in srgb, " + rejectFg + " 18%, transparent)";
-      const fileLinkColor = "var(--dsw-alias-brand-primary, #50a0ff)";
-      const createColor = acceptFg;
-      const deleteColor = rejectFg;
-
-      return h("div", {
-        style: {
-          margin: "0 auto 4px",
-          boxSizing: "border-box",
-          flex: "none",
-          overflow: "hidden",
-          width: "calc(100% - var(--dsh-composer-side-clearance, 0px) * 2 - var(--dsh-composer-dock-inset, 0px) * 4)",
-          maxWidth: "calc(var(--dsh-composer-card-max-width, 800px) - var(--dsh-composer-dock-inset, 0px) * 4)",
-          borderRadius: "12px",
-          border: dockBorder,
-          background: dockBg,
-          fontSize: "13px",
-          fontFamily: "var(--vscode-font-family, inherit)",
-          lineHeight: "20px",
-        }
-      },
-        h("div", {
-          onClick: function () { setCollapsed(!collapsed); },
-          style: {
-            display: "flex", alignItems: "center", gap: "8px",
-            padding: "6px 10px", cursor: "pointer", userSelect: "none",
-            color: dockTextColor,
-            borderBottom: collapsed || live.length === 0 ? "none" : "1px solid var(--dsw-alias-border-l1, #80808030)",
-          }
-        },
-          h("span", { style: { fontSize: "11px", opacity: 0.6 } }, collapsed ? "\u25B6" : "\u25BC"),
-          h("span", { style: { fontWeight: 600 } }, "Review Changes"),
-          h("span", { style: { opacity: 0.7, marginLeft: "4px" } },
-            live.length === 0 ? "无待审" : (live.length + " file" + (live.length > 1 ? "s" : ""))
-          ),
-          ["accept", "reject"].map(function (action) {
-            const disabled = allBusy || live.length === 0;
-            return h("span", {
-              key: action,
-              onClick: function (e) {
-                e.preventDefault();
-                e.stopPropagation();
-                if (disabled) return;
-                setAllBusy(true);
-                try {
-                  window.parent.postMessage({ type: "dshReviewAll", action: action }, "*");
-                } catch (err) { setAllBusy(false); }
-              },
-              style: {
-                marginLeft: action === "accept" ? "auto" : "0",
-                padding: "1px 10px",
-                borderRadius: "6px",
-                fontSize: "12px",
-                lineHeight: "18px",
-                cursor: disabled ? "default" : "pointer",
-                userSelect: "none",
-                color: action === "accept" ? acceptFg : rejectFg,
-                background: action === "accept" ? acceptBg : rejectBg,
-                opacity: disabled ? 0.35 : 1,
-                pointerEvents: disabled ? "none" : "auto",
-              }
-            }, action === "accept" ? "\u2713 全部接受" : "\u2715 全部撤回");
-          }),
-        ),
-        !collapsed && live.length > 0 && h("div", {
-          style: {
-            display: "flex", flexDirection: "column", gap: "4px",
-            margin: 0, padding: "6px 12px", maxHeight: "180px", overflowY: "auto",
-          }
-        },
-          live.map(function (entry) {
-            const filePath = String(entry.filePath || "");
-            const basename = filePath.split("/").pop() || filePath;
-            const dir = filePath.replace(/\/[^\/]+$/, "");
-            const op = String(entry.operation || "edit");
-            const isDelete = op === "delete";
-            const isCreate = op === "create";
-            const iconColor = isDelete
-              ? deleteColor
-              : (isCreate
-                ? createColor
-                : fileLinkColor);
-            const nameDecor = isDelete ? "line-through" : "none";
-            const nameColor = isDelete ? deleteColor : fileLinkColor;
-            return h("div", {
-              key: entry.id || filePath,
-              style: {
-                display: "grid",
-                gridTemplateColumns: "14px minmax(0, 1fr)",
-                gap: "8px",
-                alignItems: "center",
-                width: "100%",
-                minWidth: 0,
-                fontSize: "13px",
-                lineHeight: "20px",
-                color: "var(--dsw-alias-label-secondary, var(--dsh-color-text, inherit))",
-                opacity: isDelete ? 0.85 : 1,
-              }
-            },
-              OpIcon(isDelete ? "delete" : (isCreate ? "create" : "edit"), iconColor),
-              h(HoverTip, { text: filePath },
-                h("span", {
-                  onClick: function (e) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    try {
-                      window.parent.postMessage({ type: "dshOpenFile", filePath: filePath }, "*");
-                    } catch (err) { /* noop */ }
-                  },
-                  onMouseEnter: function (e) {
-                    e.currentTarget.style.textDecoration = isDelete ? "line-through underline" : "underline";
-                  },
-                  onMouseLeave: function (e) {
-                    e.currentTarget.style.textDecoration = nameDecor;
-                  },
-                  style: {
-                    display: "flex", alignItems: "center", gap: "6px",
-                    minWidth: 0, overflow: "hidden", cursor: "pointer",
-                    textDecoration: nameDecor,
-                  },
-                },
-                  h("span", {
-                    style: {
-                      fontWeight: 500, whiteSpace: "nowrap", overflow: "hidden",
-                      textOverflow: "ellipsis", flex: "0 0 45%", maxWidth: "45%",
-                      color: nameColor,
-                      textDecoration: nameDecor,
-                    }
-                  }, basename),
-                  h("span", {
-                    style: {
-                      opacity: 0.4, fontSize: "11px", whiteSpace: "nowrap",
-                      overflow: "hidden", textOverflow: "ellipsis", minWidth: 0, flex: "1 1 55%",
-                      textDecoration: nameDecor,
-                    }
-                  }, dir)
-                )
-              )
-            );
-          })
-        )
-      );
+      return null;
     }
 
     const REVIEW_SETTINGS_NS = "dsh-review";
@@ -3525,7 +3219,6 @@ window.__ModuleLoader__.load({
             function () { return reviewScope.getSnapshot(); },
           );
           const [open, setOpen] = useState(!!(props && props.page));
-          const [draftEnabled, setDraftEnabled] = useState(null);
           const [draftFileSend, setDraftFileSend] = useState(null);
           const [draftSnippetSend, setDraftSnippetSend] = useState(null);
           const [draftSidebarSide, setDraftSidebarSide] = useState(null);
@@ -3539,7 +3232,6 @@ window.__ModuleLoader__.load({
           const [saving, setSaving] = useState(false);
           const [failed, setFailed] = useState(false);
           const live = getReviewSettings();
-          const liveEnabled = live.enabled;
           const liveFileSend = live.fileSend;
           const liveSnippetSend = live.snippetSend;
           const liveSidebarSide = live.sidebarSide;
@@ -3550,7 +3242,6 @@ window.__ModuleLoader__.load({
           const liveOpenFilesVs = live.openFilesInVscode;
           const liveAnnotationToDsh = live.annotationToDsh;
           const liveAnnoHeapBridge = live.annoHeapBridge;
-          const shownEnabled = draftEnabled == null ? liveEnabled : draftEnabled;
           const shownFileSend = draftFileSend == null ? liveFileSend : draftFileSend;
           const shownSnippetSend = draftSnippetSend == null ? liveSnippetSend : draftSnippetSend;
           const shownSidebarSide = draftSidebarSide == null ? liveSidebarSide : draftSidebarSide;
@@ -3561,8 +3252,7 @@ window.__ModuleLoader__.load({
           const shownOpenFilesVs = draftOpenFilesVs == null ? liveOpenFilesVs : draftOpenFilesVs;
           const shownAnnotationToDsh = draftAnnotationToDsh == null ? liveAnnotationToDsh : draftAnnotationToDsh;
           const shownAnnoHeapBridge = draftAnnoHeapBridge == null ? liveAnnoHeapBridge : draftAnnoHeapBridge;
-          const dirty = shownEnabled !== liveEnabled
-            || shownFileSend !== liveFileSend
+          const dirty = shownFileSend !== liveFileSend
             || shownSnippetSend !== liveSnippetSend
             || shownSidebarSide !== liveSidebarSide
             || shownSidebarFloat !== liveSidebarFloat
@@ -3576,7 +3266,6 @@ window.__ModuleLoader__.load({
           const writable = !!(snap && snap.writable);
 
           useEffect(function () {
-            setDraftEnabled(null);
             setDraftFileSend(null);
             setDraftSnippetSend(null);
             setDraftSidebarSide(null);
@@ -3588,12 +3277,11 @@ window.__ModuleLoader__.load({
             setDraftAnnotationToDsh(null);
             setDraftAnnoHeapBridge(null);
             setFailed(false);
-          }, [liveEnabled, liveFileSend, liveSnippetSend, liveSidebarSide, liveSidebarFloat, liveJobsTerminal, liveScopeFilter, liveAutoWorkspace, liveOpenFilesVs, liveAnnotationToDsh, liveAnnoHeapBridge]);
+          }, [liveFileSend, liveSnippetSend, liveSidebarSide, liveSidebarFloat, liveJobsTerminal, liveScopeFilter, liveAutoWorkspace, liveOpenFilesVs, liveAnnotationToDsh, liveAnnoHeapBridge]);
 
           if (!available) return null;
 
           function discardDraft() {
-            setDraftEnabled(null);
             setDraftFileSend(null);
             setDraftSnippetSend(null);
             setDraftSidebarSide(null);
@@ -3614,9 +3302,6 @@ window.__ModuleLoader__.load({
             setSaving(true);
             setFailed(false);
             let chain = Promise.resolve();
-            if (shownEnabled !== liveEnabled) {
-              chain = chain.then(function () { return reviewScope.set("enabled", shownEnabled); });
-            }
             if (shownFileSend !== liveFileSend) {
               chain = chain.then(function () { return reviewScope.set("fileSend", shownFileSend); });
             }
@@ -3662,7 +3347,7 @@ window.__ModuleLoader__.load({
             },
               h("span", { className: "dshr-headText" },
                 h("span", { className: "dshr-name" }, "代码审查"),
-                h("span", { className: "dshr-description" }, "待审、侧栏贴边位置、任务终端、工作区会话显示，以及拖入文件 / 代码段时发给模型的格式。"),
+                h("span", { className: "dshr-description" }, "侧栏贴边位置、任务终端、工作区会话显示，以及拖入文件 / 代码段时发给模型的格式。"),
               ),
               h("span", {
                 className: "dshr-chevron" + (open ? " dshr-chevronOpen" : ""),
@@ -3670,22 +3355,6 @@ window.__ModuleLoader__.load({
               }, "▾"),
             ),
             open ? h("div", { className: "dshr-body" },
-              h("div", { className: "dshr-field" },
-                h("input", {
-                  id: "dshr-enabled",
-                  type: "checkbox",
-                  checked: shownEnabled,
-                  disabled: !writable || saving,
-                  onChange: function (e) {
-                    setDraftEnabled(!!e.target.checked);
-                    setFailed(false);
-                  },
-                }),
-                h("div", null,
-                  h("label", { htmlFor: "dshr-enabled" }, "启用代码审查"),
-                  h("p", { className: "dshr-hint" }, "关闭后新的工具写入不再进入待审。已打开的审查不受影响。"),
-                ),
-              ),
               h("div", { className: "dshr-stack" },
                 h("div", { className: "dshr-field" },
                   h("label", { htmlFor: "dshr-file-send" }, "拖入文件时发给模型"),

@@ -1,4 +1,4 @@
-# One-click install: dsh plugin + VS Code extension + editorInsets argv.json
+﻿# One-click install: dsh plugin + VS Code extension + CDP argv.json
 # Idempotent: safe to re-run. Replaces the current dsh-review VS Code extension.
 $ErrorActionPreference = 'Stop'
 
@@ -72,60 +72,37 @@ function Install-VscodeExtensionCli {
   return ($LASTEXITCODE -eq 0)
 }
 
-function Merge-ArgvJson {
+function Unmerge-ArgvJson {
   param([string]$File, [string]$Id)
-  # (2.1.0) CDP 9223 (element-annotation heap bridge) rides the same merge.
-  $dir = Split-Path -Parent $File
-  if (-not (Test-Path $dir)) {
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
-  }
-  $fresh = "{`n`t`"enable-proposed-api`": [`"$Id`"],`n`t`"remote-debugging-port`": `"9223`"`n}`n"
-  if (-not (Test-Path $File)) {
-    Write-Utf8NoBom -Path $File -Text $fresh
-    Write-Host "created $File"
-    return
-  }
+  if (-not (Test-Path $File)) { return }
   $text = Read-TextBestEffort -Path $File
   $pattern = '"enable-proposed-api"\s*:\s*\[([^\]]*)\]'
   $match = [regex]::Match($text, $pattern)
-  if ($match.Success) {
-    $inner = $match.Groups[1].Value
-    $ids = @()
-    foreach ($m in [regex]::Matches($inner, '"([^"]+)"')) {
-      $item = $m.Groups[1].Value
-      if ($ids -notcontains $item) { $ids += $item }
-    }
-    if ($ids -notcontains $Id) { $ids += $Id }
-    $rendered = '[' + (($ids | ForEach-Object { '"' + $_ + '"' }) -join ', ') + ']'
-    $newText = $text.Substring(0, $match.Groups[0].Index) + '"enable-proposed-api": ' + $rendered + $text.Substring($match.Groups[0].Index + $match.Groups[0].Length)
-    if ($newText -eq $text) {
-      Write-Host "already listed in $File"
-      return
-    }
+  if (-not $match.Success) { return }
+  $ids = @()
+  foreach ($m in [regex]::Matches($match.Groups[1].Value, '"([^"]+)"')) {
+    $item = $m.Groups[1].Value
+    if ($item -eq $Id) { continue }
+    if ($ids -notcontains $item) { $ids += $item }
+  }
+  $rendered = '[' + (($ids | ForEach-Object { '"' + $_ + '"' }) -join ', ') + ']'
+  $newText = $text.Substring(0, $match.Groups[0].Index) + '"enable-proposed-api": ' + $rendered + $text.Substring($match.Groups[0].Index + $match.Groups[0].Length)
+  if ($newText -ne $text) {
     Write-Utf8NoBom -Path $File -Text ($newText.TrimEnd() + "`n")
-    Write-Host "updated $File"
-    return
+    Write-Host "removed stale enable-proposed-api in $File"
   }
-  # Insert after the root `{` on its own line so comment headers with `{` are not used.
-  $brace = [regex]::Match($text, '(?m)^[ \t]*\{')
-  if ($brace.Success) {
-    $at = $brace.Index + $brace.Length
-    $insert = "`n`t`"enable-proposed-api`": [`"$Id`"],"
-    if ($text -notmatch '"remote-debugging-port"') { $insert += "`n`t`"remote-debugging-port`": `"9223`"," }
-    $text = $text.Insert($at, $insert)
-  } else {
-    $text = $fresh
-  }
-  Write-Utf8NoBom -Path $File -Text ($text.TrimEnd() + "`n")
-  Write-Host "updated $File"
 }
 
-# (2.1.0) ported from install.sh merge_cdp_port: add the key when the file
-# already has enable-proposed-api but no port (the fresh-file case is covered
-# by $fresh above).
+# (2.1.0) ported from install.sh merge_cdp_port: ensure remote-debugging-port=9223 exists.
 function Merge-CdpPort {
   param([string]$File)
-  if (-not (Test-Path $File)) { return }
+  $dir = Split-Path -Parent $File
+  if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+  if (-not (Test-Path $File)) {
+    Write-Utf8NoBom -Path $File -Text "{`n`t`"remote-debugging-port`": `"9223`"`n}`n"
+    Write-Host "created $File (remote-debugging-port=9223)"
+    return
+  }
   $text = Read-TextBestEffort -Path $File
   if ($text -match '"remote-debugging-port"') { Write-Host "cdp port already set in $File"; return }
   $brace = [regex]::Match($text, '(?m)^[ \t]*\{')
@@ -274,29 +251,23 @@ function Install-DshPlugin {
     Where-Object { $_.FullName -ne $tgz.FullName } | Remove-Item -Force
 }
 
-function Reset-ShadowStore {
+function Cleanup-LegacyShadow {
   $dshHome = if ($env:DSH_HOME -and $env:DSH_HOME.Trim()) { $env:DSH_HOME.Trim() } else { Join-Path $env:USERPROFILE '.dsh' }
-  $root = Join-Path $dshHome 'review\shadow'
-  $gitDir = Join-Path $root 'repo.git'
-  $pend = Join-Path $root 'pending'
-  if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-    throw 'missing command: git'
+  $rev = Join-Path $dshHome 'review'
+  $shadow = Join-Path $rev 'shadow'
+  $oldSet = Join-Path $shadow 'settings.json'
+  $newSet = Join-Path $rev 'settings.json'
+  if ((Test-Path $oldSet) -and -not (Test-Path $newSet)) {
+    New-Item -ItemType Directory -Force -Path $rev | Out-Null
+    Copy-Item $oldSet $newSet -Force
+    Write-Host "migrated settings.json to $newSet"
   }
-  New-Item -ItemType Directory -Force -Path $pend | Out-Null
-  if (Test-Path $gitDir) {
-    Remove-Item -Recurse -Force $gitDir
+  if (Test-Path $shadow) {
+    Remove-Item -Recurse -Force $shadow
+    Write-Host "removed legacy shadow store $shadow"
+  } else {
+    Write-Host "no legacy shadow store at $shadow"
   }
-  & git init --bare --template= $gitDir
-  if ($LASTEXITCODE -ne 0) { throw 'git init --bare failed' }
-  & git --git-dir="$gitDir" config commit.gpgSign false
-  & git --git-dir="$gitDir" config user.name dsh-shadow
-  & git --git-dir="$gitDir" config user.email shadow@localhost
-  Get-ChildItem -Path $root -Filter '.index-*' -File -ErrorAction SilentlyContinue | Remove-Item -Force
-  Get-ChildItem -Path $pend -Filter '*.json' -File -ErrorAction SilentlyContinue | ForEach-Object {
-    [System.IO.File]::WriteAllText($_.FullName, "[]`n")
-  }
-  Write-Host "reset shadow git $gitDir"
-  Write-Host "emptied pending $pend\*.json"
 }
 
 Write-Host "=== [1/5] Install dsh plugin (dsh-review v$PlugVer) ===" -ForegroundColor Cyan
@@ -342,24 +313,21 @@ if ($vsix) {
   }
 }
 
-Write-Host '=== [3/5] argv.json: editorInsets + CDP 9223 (9223 = heap bridge) ===' -ForegroundColor Cyan
+Write-Host '=== [3/5] argv.json: CDP 9223 & clean legacy proposed-api ===' -ForegroundColor Cyan
 $argvFile = Join-Path $env:USERPROFILE '.vscode\argv.json'
-Merge-ArgvJson -File $argvFile -Id $ExtId
+Unmerge-ArgvJson -File $argvFile -Id $ExtId
 Merge-CdpPort -File $argvFile
-if (-not (Select-String -LiteralPath $argvFile -Pattern ([regex]::Escape($ExtId)) -Quiet -ErrorAction SilentlyContinue)) {
-  throw "argv.json missing $ExtId (editorInsets will not work): $argvFile"
-}
 # Windows VS Code reads %APPDATA%\Code\argv.json — the old script skipped it.
 if ($env:APPDATA) {
   $appArgv = Join-Path $env:APPDATA 'Code\argv.json'
-  Merge-ArgvJson -File $appArgv -Id $ExtId
+  Unmerge-ArgvJson -File $appArgv -Id $ExtId
   Merge-CdpPort -File $appArgv
   $insApp = Join-Path $env:APPDATA 'Code - Insiders\argv.json'
-  if (Test-Path (Split-Path $insApp)) { Merge-ArgvJson -File $insApp -Id $ExtId; Merge-CdpPort -File $insApp }
+  if (Test-Path (Split-Path $insApp)) { Unmerge-ArgvJson -File $insApp -Id $ExtId; Merge-CdpPort -File $insApp }
 }
 $insiders = Join-Path $env:USERPROFILE '.vscode-insiders\argv.json'
 if (Test-Path (Split-Path $insiders)) {
-  Merge-ArgvJson -File $insiders -Id $ExtId
+  Unmerge-ArgvJson -File $insiders -Id $ExtId
   Merge-CdpPort -File $insiders
 }
 Write-Host "argv.json = $argvFile (+ %APPDATA%\Code)" -ForegroundColor Yellow
@@ -371,14 +339,13 @@ if ($env:APPDATA) {
   if (Test-Path (Split-Path $insSet)) { Merge-RemoteExtensionKind -File $insSet -Id $ExtId }
 }
 
-Write-Host '=== [5/5] Reset dsh-review shadow git ===' -ForegroundColor Cyan
-Reset-ShadowStore
+Write-Host '=== [5/5] Migrate settings & remove legacy shadow git ===' -ForegroundColor Cyan
+Cleanup-LegacyShadow
 
 Write-Host '=== Done ===' -ForegroundColor Cyan
 Write-Host '1. Completely quit VS Code (File > Exit, not just close the window), then reopen. argv.json is only read at startup.' -ForegroundColor Yellow
 Write-Host '2. Restart dsh web (or use the sidebar Restart button).' -ForegroundColor Yellow
-Write-Host '3. Shadow store was wiped (repo.git + pending/*.json). Unreviewed diffs are gone.' -ForegroundColor Yellow
+Write-Host '3. Legacy shadow git/pending store removed; settings live in ~/.dsh/review/settings.json.' -ForegroundColor Yellow
 Write-Host '3b. CDP check once VS Code is back:  Invoke-WebRequest http://127.0.0.1:9223/json/list' -ForegroundColor Yellow
-Write-Host "editorInsets argv.json id: $ExtId" -ForegroundColor Yellow
 Write-Host 'dsh-review is copied into ~/.dsh/profiles/web (source folder can be deleted).' -ForegroundColor Yellow
 Write-Host "Re-run this script to upgrade both the dsh plugin and the VS Code extension." -ForegroundColor Yellow

@@ -4,8 +4,6 @@ const vscode = require('vscode')
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
-const { createReviewHost } = require('./lib/session.js')
-const { startPendingSync } = require('./lib/pending-sync.js')
 const {
   setLog, setupDshBrowser, sendRefsToDsh, sendAnnoDock, state: dshState, setFrameBaseUrl, reloadDshWebview,
   dshComposerHostPort,
@@ -16,23 +14,23 @@ const annoHeap = require('./lib/anno-heap.js')
 const { restartDsh, restartDshProxy, restartDshBili, restartDshAtUrl, stopDsh, dshPort } = require('./lib/dsh-process.js')
 const { startAuthProxy } = require('./lib/dsh-auth-proxy.js')
 const { connectDshJobs } = require('./lib/dsh-jobs.js')
-const { ensureProposedApi } = require('./lib/enable-insets.js')
 const wbPaths = require('./lib/workbench.js')
 
 /**
- * Read <dshHome>/review/shadow/settings.json (DSH_HOME-aware: the plugin host
- * and install.sh both key on DSH_HOME, so hardcoding ~/.dsh split-brained the
- * settings card from the extension when DSH_HOME was set).
+ * Read <dshHome>/review/settings.json (falls back to legacy shadow/settings.json).
  * @returns {object|null} parsed settings, null when missing/corrupt
  */
-function readShadowSettings() {
-  try {
-    const p = path.join(wbPaths.shadowRoot(), 'settings.json')
-    const raw = JSON.parse(fs.readFileSync(p, 'utf8'))
-    return raw && typeof raw === 'object' ? raw : null
-  } catch (e) {
-    return null
+function readReviewSettings() {
+  for (const p of [
+    path.join(wbPaths.reviewRoot(), 'settings.json'),
+    path.join(wbPaths.reviewRoot(), 'shadow', 'settings.json'),
+  ]) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(p, 'utf8'))
+      if (raw && typeof raw === 'object') return raw
+    } catch { /* try next */ }
   }
+  return null
 }
 
 function activate(context) {
@@ -62,9 +60,6 @@ function activate(context) {
       log.appendLine('[dsh] unhandledRejection: ' + String((reason && reason.stack) || reason).slice(0, 300))
     })
   } catch { /* non-node host */ }
-
-  const host = createReviewHost(context)
-  startPendingSync(context, host)
 
   // dsh web now requires a browser session, and the sidebar iframe cannot carry
   // its SameSite=Strict cookie (cross-site vscode-webview parent). Serve the
@@ -212,31 +207,6 @@ function activate(context) {
   } catch (e) {
     log.appendLine('[anno] start failed: ' + String((e && e.message) || e))
   }
-
-  // Persist enable-proposed-api in user-data argv.json so Dock launches get editorInsets.
-  const argvResult = ensureProposedApi(context.extension.id)
-  const insetsOn = typeof vscode.window.createWebviewTextEditorInset === 'function'
-  log.appendLine(
-    'argv.json proposed-api id=' + context.extension.id
-    + ' path=' + argvResult.path
-    + ' changed=' + argvResult.changed
-    + ' insetsOn=' + insetsOn
-    + (argvResult.error ? ' err=' + argvResult.error : ''),
-  )
-  if (!insetsOn) {
-    void vscode.window.showWarningMessage(
-      '行内大按钮未启用。已写入 ' + argvResult.path
-      + ' 。请用「文件 → 退出」关掉 VS Code 再打开（不要只关窗口）。',
-    )
-  }
-  setTimeout(() => {
-    const fn = vscode.window.createWebviewTextEditorInset
-    if (typeof fn !== 'function') {
-      void vscode.window.showErrorMessage(
-        'dsh review: editorInsets API missing — red phantom rows will not work',
-      )
-    }
-  }, 0)
 
   context.subscriptions.push(vscode.commands.registerCommand('dshReview.openDshSidebar', async () => {
     try {
@@ -514,7 +484,7 @@ let annoDockJsonLast = ''
 let lastBeaconStateKey = ''
 /**
  * (0.1.115) The dsh 设置 card (设置 → 代码审查 → "浏览器元素批注发给 dsh")
- * persists to ~/.dsh/review/shadow/settings.json. Read it AT EVENTS (file read
+ * persists to ~/.dsh/review/settings.json. Read it AT EVENTS (file read
  * on send / beacon / resync — never a poll). Off = the feature does not exist:
  * no send-sync capture, no Copilot clear, no flash-back to dsh, no startup
  * cleanup flash. Only the VS Code sidebar is affected; Chrome dsh never sends
@@ -531,7 +501,7 @@ function annoHoverCardVisible() {
   // path — the heap main path never hovers) does the temporary
   // visibility:hidden trick arm.
   try {
-    const raw = readShadowSettings()
+    const raw = readReviewSettings()
     if (!raw) return true
     return raw.hideHoverCard !== true
   } catch (e) {
@@ -544,7 +514,7 @@ function annoFeatureOn() {
   // Pushed value wins: the file below may belong to another machine.
   if (pushedReviewSettings) return pushedReviewSettings.annotationToDsh !== false
   try {
-    const raw = readShadowSettings()
+    const raw = readReviewSettings()
     if (!raw) return true
     return raw.annotationToDsh !== false
   } catch (e) {
@@ -1156,7 +1126,7 @@ function annoChipKeys(chips) {
 function annoHeapOn() {
   if (pushedReviewSettings) return pushedReviewSettings.annoHeapBridge !== false
   try {
-    const raw = readShadowSettings()
+    const raw = readReviewSettings()
     if (!raw) return true
     return raw.annoHeapBridge !== false
   } catch (e) { return true }

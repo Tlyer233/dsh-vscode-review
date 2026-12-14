@@ -42,7 +42,7 @@ const crypto = require('node:crypto')
  */
 /**
  * 0.1.26 last-resort resolver for labels that lost their directory (chip
- * basenames): bounded walk of ~/.dsh (attachments / plans / shadow settings)
+ * basenames): bounded walk of ~/.dsh (attachments / plans / review settings)
  * and /tmp (screenshot & clipboard relay drop dirs). Exact-name match only,
  * depth <= 4, node_modules/.git skipped, visit cap keeps worst case ~0.5 s.
  * @param {string} base
@@ -298,17 +298,6 @@ function saveIframeChrome(raw) {
 
 function setLog(fn) {
   state.log = typeof fn === 'function' ? fn : () => { }
-}
-
-/** @type {null | ((filePath: string) => Promise<boolean>)} */
-let reviewOpener = null
-
-/**
- * Dock click: pending-sync starts/reveals the inline review (not a bare open).
- * @param {(filePath: string) => Promise<boolean>} fn
- */
-function setReviewOpener(fn) {
-  reviewOpener = typeof fn === 'function' ? fn : null
 }
 
 function cfg() {
@@ -784,7 +773,7 @@ function dshWebviewHtml(url, opts) {
     '    } else if (msg.type === "dshPasteImageRequest") {' +
     '      pasteLog("parent image request hadText=" + !!msg.hadText);' +
     '      forwardParentImages(!!msg.hadText);' +
-    '    } else if (msg.type === "dshInsertText" || msg.type === "dshInsertRefs" || msg.type === "dshPasteText" || msg.type === "dshPasteImages" || msg.type === "dshSetScope" || msg.type === "dshPendingUpdated" || msg.type === "dshAnnoDock" || msg.type === "dshRemoveReference" || msg.type === "dshAnnoPrepared" || msg.type === "dshAnnoFocus" || msg.type === "dshAnnoProg") {' +
+    '    } else if (msg.type === "dshInsertText" || msg.type === "dshInsertRefs" || msg.type === "dshPasteText" || msg.type === "dshPasteImages" || msg.type === "dshSetScope" || msg.type === "dshAnnoDock" || msg.type === "dshRemoveReference" || msg.type === "dshAnnoPrepared" || msg.type === "dshAnnoFocus" || msg.type === "dshAnnoProg") {' +
     '      if (frame && frame.contentWindow) {' +
     '        frame.contentWindow.postMessage(msg, "*");' +
     '        if (msg.type === "dshInsertText" || msg.type === "dshInsertRefs") {' +
@@ -794,7 +783,7 @@ function dshWebviewHtml(url, opts) {
     '    } else if (msg.type === "dshChromeState") {' +
     '      dshChrome = { railSide: msg.railSide === "right" ? "right" : "left", railHidden: !!msg.railHidden, zoom: Number(msg.zoom) || 1 };' +
     '      vscode.postMessage(msg);' +
-    '    } else if (msg.type === "dshViewActive" || msg.type === "dshOpenExternal" || msg.type === "dshOpenFile" || msg.type === "dshOpenPlan" || msg.type === "dshPendingRequest" || msg.type === "dshReviewAll" || msg.type === "dshScopeViolation" || msg.type === "dshScopeMissing" || msg.type === "dshScopeEmpty" || msg.type === "dshWorkspaceCreated" || msg.type === "dshScopeDiag" || msg.type === "dshScopeRequest" || msg.type === "dshCopyText" || msg.type === "dshPasteRequest" || msg.type === "dshInsertResult" || msg.type === "dshShowCommands" || msg.type === "dshAnnoDelete" || msg.type === "dshAnnoConsumed" || msg.type === "dshAnnoPrepareReq") {' +
+    '    } else if (msg.type === "dshViewActive" || msg.type === "dshOpenExternal" || msg.type === "dshOpenFile" || msg.type === "dshOpenPlan" || msg.type === "dshScopeViolation" || msg.type === "dshScopeMissing" || msg.type === "dshScopeEmpty" || msg.type === "dshWorkspaceCreated" || msg.type === "dshScopeDiag" || msg.type === "dshScopeRequest" || msg.type === "dshCopyText" || msg.type === "dshPasteRequest" || msg.type === "dshInsertResult" || msg.type === "dshShowCommands" || msg.type === "dshAnnoDelete" || msg.type === "dshAnnoConsumed" || msg.type === "dshAnnoPrepareReq") {' +
     '      vscode.postMessage(msg);' +
     '    } else if (msg.type === "dshReload") {' +
     '      reloadFrame(!!msg.force);' +
@@ -1205,51 +1194,6 @@ async function sendAnnoDock(chips) {
   }
 }
 
-function notifyPendingToDsh(entries) {
-  if (!state.dshView) return false
-  const list = Array.isArray(entries) ? entries : []
-  void state.dshView.webview.postMessage({ type: 'dshPendingUpdated', entries: list })
-  return true
-}
-
-/**
- * Dock row click: open file for create/edit; for delete, drop pending only.
- * @param {string} filePath absolute path from dock
- * @returns {Promise<boolean>}
- */
-async function openPendingFileInEditor(filePath) {
-  const abs = String(filePath || '') // normalize
-  if (!abs) return false
-
-  // Delete rows have no disk file — dismiss from pending instead of open.
-  try {
-    const { readOwnedPending, removeEntry } = require('./shadow-pending.js')
-    const { entryOwnedByThisWindow } = require('./workbench-match.js')
-    const entry = readOwnedPending().find((e) => e && e.filePath === abs)
-    if (entry && entry.operation === 'delete') {
-      removeEntry(abs, entry.workbench) // write that workbench's pending.json
-      notifyPendingToDsh(readOwnedPending().filter(entryOwnedByThisWindow)) // refresh dock
-      state.log('dismissed delete pending ' + abs)
-      return true
-    }
-  } catch (e) {
-    state.log('delete dismiss failed: ' + (e && e.message || e))
-  }
-
-  try {
-    if (reviewOpener) {
-      const ok = await reviewOpener(abs)
-      if (ok) return true
-    }
-    const doc = await vscode.workspace.openTextDocument(vscode.Uri.file(abs))
-    await vscode.window.showTextDocument(doc, { preview: false })
-    return true
-  } catch (e) {
-    state.log('openPendingFile failed: ' + (e && e.message || e))
-    return false
-  }
-}
-
 function setupDshBrowser(context) {
   extensionContext = context
   iframeChrome = normalizeChrome(context.globalState.get(CHROME_KEY))
@@ -1329,13 +1273,6 @@ function setupDshBrowser(context) {
         if (msg.type === 'dshBridgeHello') {
           state.log('dsh bridge hello')
           postScope(view)
-          try {
-            const { readOwnedPending } = require('./shadow-pending.js')
-            const { entryOwnedByThisWindow } = require('./workbench-match.js')
-            notifyPendingToDsh(readOwnedPending().filter(entryOwnedByThisWindow))
-          } catch (e) {
-            state.log('pending push on hello failed: ' + (e && e.message || e))
-          }
           // 0.2.4: the client just (re)loaded — its dock is empty. If chips are
           // already known (a sidebar refresh, not a clean start), resync: pull
           // live state when the chat widget is rendered, else flash copilot so
@@ -1365,16 +1302,6 @@ function setupDshBrowser(context) {
           }
           return
         }
-        if (msg.type === 'dshPendingRequest') {
-          try {
-            const { readOwnedPending } = require('./shadow-pending.js')
-            const { entryOwnedByThisWindow } = require('./workbench-match.js')
-            notifyPendingToDsh(readOwnedPending().filter(entryOwnedByThisWindow))
-          } catch (e) {
-            state.log('dshPendingRequest failed: ' + (e && e.message || e))
-          }
-          return
-        }
         if (msg.type === 'dshWebviewDrop') {
           const rawLens = (Array.isArray(msg.raws) ? msg.raws : []).map((r) => String(r).length).join(',')
           state.log('[dbg] host drop rawLens=' + rawLens)
@@ -1387,13 +1314,6 @@ function setupDshBrowser(context) {
             }))
             void sendRefsToDsh(refs, paths.join('\n'))
           }
-          return
-        }
-        if (msg.type === 'dshReviewAll') {
-          const cmd = msg.action === 'reject' ? 'dshReview.rejectAllPending' : 'dshReview.acceptAllPending'
-          vscode.commands
-            .executeCommand(cmd)
-            .catch((e) => state.log('dshReviewAll failed: ' + (e && e.message || e)))
           return
         }
         // 0.2.3 annotation dock ✕: the extension performs the REAL CDP click on
@@ -1438,10 +1358,6 @@ function setupDshBrowser(context) {
             + ' rawPaths=' + JSON.stringify(msg.rawPaths || [])
             + (Array.isArray(msg.dshItems) ? ' dshItems=' + JSON.stringify(msg.dshItems) : ''),
           )
-          return
-        }
-        if (msg.type === 'dshOpenFile') {
-          void openPendingFileInEditor(msg.filePath)
           return
         }
         if (msg.type === 'dshOpenExternal') {
@@ -1570,9 +1486,6 @@ module.exports = {
   reloadDshWebview,
   showDshOfflineOverlay,
   showDshRestartingOverlay,
-  notifyPendingToDsh,
-  openPendingFileInEditor,
-  setReviewOpener,
   scopePaths,
   dshComposerHostPort,
   dshComposerBootId,

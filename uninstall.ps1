@@ -156,9 +156,12 @@ if (Test-Path (Split-Path $insiders)) {
   Unmerge-ArgvJson -File $insiders -Id $ExtId
 }
 
-Write-Host '=== [4/4] Remove shadow store ===' -ForegroundColor Cyan
+Write-Host '=== [4/4] Remove review state & legacy shadow store ===' -ForegroundColor Cyan
 $dshHome = if ($env:DSH_HOME -and $env:DSH_HOME.Trim()) { $env:DSH_HOME.Trim() } else { Join-Path $env:USERPROFILE '.dsh' }
-$shadow = Join-Path $dshHome 'review\shadow'
+$rev = Join-Path $dshHome 'review'
+$setFile = Join-Path $rev 'settings.json'
+if (Test-Path $setFile) { Remove-Item -Force $setFile }
+$shadow = Join-Path $rev 'shadow'
 if (Test-Path $shadow) {
   Remove-Item -Recurse -Force $shadow
   Write-Host "removed $shadow"

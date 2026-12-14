@@ -1,8 +1,8 @@
 {
   "name": "dsh-review-vscode",
-  "displayName": "dsh review — inline diff + dsh sidebar",
-  "description": "Inline review (shadow/pending) + dsh webview sidebar",
-  "version": "2.1.24",
+  "displayName": "dsh review — dsh sidebar",
+  "description": "dsh webview sidebar, chip bridge & jobs terminal",
+  "version": "2.2.0",
   "publisher": "dsn",
   "engines": {
     "vscode": "^1.85.0"
@@ -13,7 +13,6 @@
   "keywords": [
     "dsh",
     "review",
-    "diff",
     "ai"
   ],
   "activationEvents": [
@@ -78,24 +77,6 @@
         "command": "dshReview.sendFileToDsh",
         "category": "dsh",
         "title": "插入文件到 dsh 输入框"
-      },
-      {
-        "command": "dshReview.acceptAll",
-        "icon": {
-          "light": "media/dsh-accept.svg",
-          "dark": "media/dsh-accept.svg"
-        },
-        "category": "dsh",
-        "title": "全部接受"
-      },
-      {
-        "command": "dshReview.rejectAll",
-        "icon": {
-          "light": "media/dsh-reject.svg",
-          "dark": "media/dsh-reject.svg"
-        },
-        "category": "dsh",
-        "title": "全部撤回"
       },
       {
         "command": "dshReview.reloadSidebar",
@@ -304,14 +285,6 @@
           "when": "filesExplorerFocus && listFocus"
         },
         {
-          "command": "dshReview.acceptAll",
-          "when": "false"
-        },
-        {
-          "command": "dshReview.rejectAll",
-          "when": "false"
-        },
-        {
           "command": "dshReview.reloadSidebar",
           "when": "true"
         },
@@ -354,18 +327,6 @@
         {
           "command": "dshReview.testAutoClose4",
           "when": "false"
-        }
-      ],
-      "editor/title": [
-        {
-          "command": "dshReview.acceptAll",
-          "when": "dshReview.hasPendingFile",
-          "group": "navigation@1"
-        },
-        {
-          "command": "dshReview.rejectAll",
-          "when": "dshReview.hasPendingFile",
-          "group": "navigation@2"
         }
       ],
       "editor/context": [
@@ -488,9 +449,6 @@
       }
     ]
   },
-  "enabledApiProposals": [
-    "editorInsets"
-  ],
   "dependencies": {
     "ws": "^8.21.3"
   }
