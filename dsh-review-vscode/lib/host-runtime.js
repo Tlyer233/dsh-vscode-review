@@ -142,12 +142,17 @@ function matchesCli(command, cli) {
   return false
 }
 
+function launchAgent(id) {
+  try {
+    const info = run('/bin/launchctl', ['print', id])
+    return { pid: Number(/^\s*pid = (\d+)$/m.exec(info)?.[1]) || undefined }
+  } catch { return undefined }
+}
+
 function ownerOf(pid) {
   if (process.platform === 'darwin') {
     const id = 'gui/' + process.getuid() + '/' + label
-    let info
-    try { info = run('/bin/launchctl', ['print', id]) } catch { return }
-    if (Number(/^\s*pid = (\d+)$/m.exec(info)?.[1]) === pid) return id
+    if (launchAgent(id)?.pid === pid) return id
   } else if (process.platform === 'linux') {
     // A shell wrapper is common. The actual Node process is in its unit's
     // cgroup even when it is not the service's MainPID.
@@ -177,7 +182,10 @@ async function stopService(cli, port) {
     if ((await check(port)) === 'free') return
     throw Error('监听进程已变化，请重试。')
   }
-  if (owner && process.platform === 'darwin') run('/bin/launchctl', ['bootout', owner], 45000)
+  // Keep the LaunchAgent registered. DSH handles TERM as a clean exit, so
+  // KeepAlive.SuccessfulExit=false leaves it idle until the next kickstart.
+  const macAgent = owner && process.platform === 'darwin'
+  if (macAgent) run('/bin/launchctl', ['kill', 'SIGTERM', owner])
   else if (owner) run('systemctl', ['--user', 'stop', owner], 45000)
   else {
     try { process.kill(target.pid, 'SIGTERM') }
@@ -185,10 +193,24 @@ async function stopService(cli, port) {
   }
   const deadline = Date.now() + 15000
   do {
-    if ((await check(port)) === 'free') return owner
+    // The listening socket can close before launchd has reaped the old PID.
+    if ((!macAgent || !launchAgent(owner)?.pid) && (await check(port)) === 'free') return owner
     await sleep(200)
   } while (Date.now() < deadline)
-  throw Error('DSH 仍在监听端口 ' + port + '，未启动第二个实例。')
+  throw Error('DSH 尚未完全退出，未启动第二个实例。')
+}
+
+function sameLaunchAgent(file, spec) {
+  if (!fs.existsSync(file)) return false
+  try {
+    const saved = JSON.parse(run('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file]))
+    // Each VS Code window may inherit a slightly different PATH. That alone
+    // must not rewrite a background item with an unchanged launch target.
+    return saved.Label === spec.Label &&
+      JSON.stringify(saved.ProgramArguments) === JSON.stringify(spec.ProgramArguments) &&
+      saved.EnvironmentVariables?.DSH_HOME === spec.EnvironmentVariables.DSH_HOME &&
+      saved.KeepAlive?.SuccessfulExit === false && saved.RunAtLoad === true
+  } catch { return false }
 }
 
 function startService(cli, port, previousOwner) {
@@ -197,14 +219,13 @@ function startService(cli, port, previousOwner) {
     const domain = 'gui/' + process.getuid()
     const id = domain + '/' + label
     const file = path.join(home, 'Library/LaunchAgents', label + '.plist')
-    let active = false
-    try {
-      run('/bin/launchctl', ['print', id])
-      active = true
-    } catch {}
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    if (!active) {
-      const spec = agentDefinition(cli, port)
+    if (launchAgent(id)) {
+      run('/bin/launchctl', ['kickstart', id])
+      return
+    }
+    const spec = agentDefinition(cli, port)
+    if (!sameLaunchAgent(file, spec)) {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
       const xml = (val) => {
         if (typeof val === 'boolean') return val ? '<true/>' : '<false/>'
         if (typeof val === 'number') return '<integer>' + val + '</integer>'
@@ -227,8 +248,8 @@ function startService(cli, port, previousOwner) {
         { mode: 0o600 }
       )
       run('/usr/bin/plutil', ['-lint', file])
-      run('/bin/launchctl', ['bootstrap', domain, file])
-    } else run('/bin/launchctl', ['kickstart', id])
+    }
+    run('/bin/launchctl', ['bootstrap', domain, file])
     return
   }
   if (process.platform !== 'linux') throw Error('请用系统服务启动 DSH 后重新检测')

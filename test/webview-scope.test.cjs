@@ -26,20 +26,54 @@ function sidebar(paths, zoom = 1) {
   const sent = [], replies = []
   const child = { postMessage(msg, origin) { sent.push({ msg, origin }) } }
   const frame = { style: {}, contentWindow: child, src: dshOrigin, focus: noop }
-  let receive
+  const timers = new Set()
+  const listeners = {}
+  const win = { innerWidth: 1141, innerHeight: 694, location: { origin: webviewOrigin },
+    addEventListener(name, fn) { listeners[name] = fn } }
+  const doc = {
+    body: { style: {} }, hidden: false,
+    addEventListener(name, fn) { if (name === 'visibilitychange') listeners[name] = fn },
+    getElementById: id => id === 'dsh-frame' ? frame : { classList: { add: noop, remove: noop } },
+  }
   runInNewContext(scripts[0][1], {
-    URL, clearTimeout: noop, setTimeout: noop,
-    window: { location: { origin: webviewOrigin }, addEventListener(name, fn) { if (name === 'message') receive = fn } },
-    document: {
-      addEventListener: noop,
-      getElementById: id => id === 'dsh-frame' ? frame : { classList: { add: noop, remove: noop } },
-    },
+    URL, window: win, document: doc,
+    clearTimeout: fn => timers.delete(fn),
+    setTimeout(fn, ms) { if (ms < 1000) timers.add(fn); return fn },
     acquireVsCodeApi: () => ({ postMessage(msg) { replies.push(msg) } }),
   })
-  const send = (data, source = host, origin = webviewOrigin) => receive({ data, source, origin })
+  const send = (data, source = host, origin = webviewOrigin) => listeners.message({ data, source, origin })
   const request = () => send({ type: 'dshScopeRequest' }, child, dshOrigin)
-  return { sent, replies, send, request, child, frame, html }
+  const resize = (width, height) => {
+    win.innerWidth = width
+    win.innerHeight = height
+    listeners.resize()
+  }
+  const hide = hidden => { doc.hidden = hidden; listeners.visibilitychange() }
+  const settle = () => { for (const fn of timers) fn(); timers.clear() }
+  return { sent, replies, send, request, child, frame, html, resize, hide, settle, size: doc.body.style }
 }
+
+test('tab switching never resizes the DSH frame to the temporary Chromium viewport', () => {
+  const w = sidebar([], 1.1)
+  const full = { width: '1141px', height: '694px' }
+  assert.deepEqual(w.size, full)
+  // VS Code reports "visible" through the whole 300x150 -> full transition.
+  w.resize(300, 150)
+  assert.deepEqual(w.size, full)
+  w.resize(1141, 694)
+  w.settle()
+  assert.deepEqual(w.size, full)
+  w.hide(true)
+  w.resize(0, 0)
+  w.resize(250, 110)
+  w.hide(false)
+  assert.deepEqual(w.size, { width: '250px', height: '110px' })
+  w.resize(300, 150)
+  w.settle()
+  assert.deepEqual(w.size, { width: '300px', height: '150px' })
+  w.resize(680, 970)
+  assert.deepEqual(w.size, { width: '680px', height: '970px' })
+})
 
 test('the initial handshake carries all four window roots even if the first extension message was missed', () => {
   const roots = ['/p/dsh_custom', '/p/dsh-claude-style', '/p/dsh-review-plugin', '/p/new-dsh-claude-style']

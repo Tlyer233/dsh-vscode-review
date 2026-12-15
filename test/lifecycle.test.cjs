@@ -126,3 +126,60 @@ test('a manual web listener must match the selected CLI and profile', () => {
     assert.ok(!runtime.matchesCli(line, cli))
   }
 })
+
+// Exercise the macOS service code on both platforms without touching launchd
+// or the user's login items. A registered job can be idle and have no PID.
+function macHost({ registered = true, running = true } = {}) {
+  const commands = []
+  const file = require.resolve('../dsh-review-vscode/lib/host-runtime')
+  const cli = '/test/bin/dsh'
+  const saved = runtime.agentDefinition(cli, 3080)
+  saved.EnvironmentVariables.PATH = '/another/window'
+  const execFileSync = (bin, args) => {
+    if (bin === '/usr/sbin/lsof') return 'p14571'
+    if (bin === '/bin/ps') return '501 node ' + cli + ' web'
+    if (bin === '/usr/bin/plutil' && args[0] === '-convert') return JSON.stringify(saved)
+    if (bin !== '/bin/launchctl') throw Error('unexpected system command')
+    if (args[0] === 'print') {
+      if (!registered) throw Error('not loaded')
+      return running ? 'state = running\n  pid = 14571' : 'state = not running'
+    }
+    commands.push(args.join(' '))
+    if (args[0] === 'kill') running = false
+    if (args[0] === 'kickstart' || args[0] === 'bootstrap') running = true
+    return ''
+  }
+  const module = {}
+  const source = fs.readFileSync(file, 'utf8') +
+    '\ncheck = probe; module.exports = {stopService, startService};'
+  runInNewContext(source, {
+    module, setTimeout,
+    process: { platform: 'darwin', pid: 1234, getuid: () => 501, env: { PATH: '/bin', DSH_HOME: saved.EnvironmentVariables.DSH_HOME } },
+    probe: async () => running ? 'dsh' : 'free',
+    require: name => {
+      if (name === 'node:child_process') return { execFileSync }
+      if (name === 'node:fs') return { existsSync: () => true, mkdirSync() {}, writeFileSync() { throw Error('unexpected plist rewrite') } }
+      return require(name)
+    },
+  })
+  return { commands, stop: () => module.exports.stopService(cli, 3080), start: () => module.exports.startService(cli, 3080) }
+}
+
+test('macOS reuses its registered LaunchAgent across restart, stop and reopen', async () => {
+  const h = macHost()
+  const id = 'gui/501/com.dsn.dsh-review.web'
+  for (let i = 0; i < 2; i++) {
+    await h.stop()
+    await h.stop()
+    h.start()
+  }
+  const cycle = ['kill SIGTERM ' + id, 'kickstart ' + id]
+  assert.deepEqual(h.commands, [...cycle, ...cycle])
+})
+
+test('macOS can register an existing plist without rewriting it for a different PATH', () => {
+  const h = macHost({ registered: false, running: false })
+  h.start()
+  assert.equal(h.commands.length, 1)
+  assert.match(h.commands[0], /^bootstrap gui\/501 .*com\.dsn\.dsh-review\.web\.plist$/)
+})

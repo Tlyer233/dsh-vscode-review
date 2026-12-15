@@ -392,6 +392,30 @@ function dshComposerBootId() {
   return DSH_BOOT_ID
 }
 
+// Runs inside the VS Code Webview. On reattaching a retained view Chromium
+// briefly lays it out at the default iframe size (300 x 150). A percentage
+// iframe would pass even that single resize to dialogs that save their bounds.
+// Keep the containing block at the last real size, outside the DSH zoom.
+function keepFrameSize() {
+  let timer
+  function measure() {
+    clearTimeout(timer)
+    const { innerWidth: width, innerHeight: height } = window
+    if (!width || !height || document.hidden) return
+    const apply = () => {
+      if (document.hidden || width !== window.innerWidth || height !== window.innerHeight) return
+      document.body.style.width = width + 'px'
+      document.body.style.height = height + 'px'
+    }
+    // A genuine 300 x 150 sidebar still has to work after layout settles.
+    if (width === 300 && height === 150) timer = setTimeout(apply, 160)
+    else apply()
+  }
+  window.addEventListener('resize', measure)
+  document.addEventListener('visibilitychange', measure)
+  measure()
+}
+
 /**
  * @param {string} url
  * @param {{ overlay?: 'hidden' | 'offline' | 'restarting', deferFrame?: boolean }} [opts]
@@ -427,6 +451,7 @@ function dshWebviewHtml(url, opts) {
     '<iframe id="dsh-frame" src="' + frameSrc + '" allow="clipboard-read; clipboard-write"></iframe>' +
     `<script nonce="${nonce}">` +
     '  var vscode = acquireVsCodeApi();' +
+    '(' + keepFrameSize.toString() + ')();' +
     '  var frame = document.getElementById("dsh-frame");' +
     '  var loading = document.getElementById("dsh-loading");' +
     '  var connected = false;' +
