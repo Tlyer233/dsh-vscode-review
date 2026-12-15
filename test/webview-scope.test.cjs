@@ -12,20 +12,20 @@ const noop = () => {}
 
 // Run the Webview script shipped by the extension. Desktop VS Code sends
 // messages from another WindowProxy with the Webview's own origin.
-function sidebar(paths) {
+function sidebar(paths, zoom = 1) {
   const file = require.resolve('../dsh-review-vscode/lib/dsh-browser')
   const local = createRequire(file)
   const folders = paths.map(path => ({ uri: { scheme: 'vscode-remote', path, fsPath: '/wrong-host' } }))
   const vscode = { workspace: { workspaceFolders: folders } }
-  const html = runInNewContext(readFileSync(file, 'utf8') + '\ndshWebviewHtml(url)', {
+  const html = runInNewContext(readFileSync(file, 'utf8') + '\ndshWebviewHtml(url, {chrome:{zoom}})', {
     require: id => id === 'vscode' ? vscode : id === './remote-put.js' ? {} : local(id),
-    module: {}, Buffer, URL, url: dshOrigin,
+    module: {}, Buffer, URL, url: dshOrigin, zoom,
   })
   const scripts = Array.from(html.matchAll(/<script [^>]+>([\s\S]*?)<\/script>/g))
   assert.equal(scripts.length, 1)
   const sent = [], replies = []
   const child = { postMessage(msg, origin) { sent.push({ msg, origin }) } }
-  const frame = { contentWindow: child, src: dshOrigin, focus: noop }
+  const frame = { style: {}, contentWindow: child, src: dshOrigin, focus: noop }
   let receive
   runInNewContext(scripts[0][1], {
     URL, clearTimeout: noop, setTimeout: noop,
@@ -38,7 +38,7 @@ function sidebar(paths) {
   })
   const send = (data, source = host, origin = webviewOrigin) => receive({ data, source, origin })
   const request = () => send({ type: 'dshScopeRequest' }, child, dshOrigin)
-  return { sent, replies, send, request, child }
+  return { sent, replies, send, request, child, frame, html }
 }
 
 test('the initial handshake carries all four window roots even if the first extension message was missed', () => {
@@ -94,4 +94,16 @@ test('fixed sidebar behavior has no legacy controls or settings, unrelated prefe
   for (const key of ['file-send', 'snippet-send', 'jobs-terminal', 'open-files-vs']) {
     assert.ok(client.includes('id: "dshr-' + key + '"'))
   }
+})
+
+test('Webview zoom is applied to the iframe once, including live changes', () => {
+  const w = sidebar([], 1.1)
+  assert.match(w.html, /_dshFrameZoom=1/)
+  assert.match(w.html, /iframe \{[^}]*width:100%; height:100%;[^}]*zoom:1\.1;/)
+  for (const [value, expected] of [[0.8, 0.8], [1.2, 1.2], [1, 1], [6, 2], [0.1, 0.5]]) {
+    w.send({ type: 'dshChromeState', zoom: value }, w.child, dshOrigin)
+    assert.equal(w.frame.style.zoom, String(expected))
+  }
+  w.send({ type: 'dshChromeState', zoom: 1.8 }, {}, 'https://example.org')
+  assert.equal(w.frame.style.zoom, '0.5')
 })

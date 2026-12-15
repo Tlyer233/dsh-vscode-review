@@ -717,6 +717,17 @@ window.__ModuleLoader__.load({
         // native tracks. Span the hidden navigation track with the center
         // instead of changing the grid and leaving a gap next to the panel.
         root + ' > * > :has(+ [data-rightbar-col]) { grid-column: 1 / 3 !important; }',
+        // A single panel should fill the Webview without retaining a saved
+        // split width. Leave DSH's dock preference intact when resizing.
+        '@media (width < 900px) {',
+        root + ' [data-rightbar-col] [data-sidebar-right-panel] {',
+        '  --dsh-sidebar-right-panel-width: 100vw !important;',
+        '  --dsh-dockkit-dock-layer: 40 !important;',
+        '  width: 100vw !important; max-width: 100vw !important; box-sizing: border-box;',
+        '}',
+        root + ' > * > [data-side="rightbar"], ' + root + ' [data-sidebar-right-mode] { display: none !important; }',
+        'html.dsh-rail-float:has([data-rightbar-col] [data-sidebar-right-open]:not([hidden] *)) #' + FLOAT_TOGGLE_ID + ' { display: none; }',
+        '}',
         'html.dsh-rail-float:not(.dsh-float-open)' + col + ' { display: none !important; }',
         'html.dsh-rail-float.dsh-float-open' + col + ' { width: 0 !important; min-width: 0 !important; overflow: visible !important; transform: none !important; z-index: 90 !important; }',
         root + ' [data-sidebar-toggle], ' + root + ' [data-sidebar-opener], ' + root + ' [data-sidebar-mask], ' + root + ' [aria-keyshortcuts="Alt+Meta+B"], ' + root + ' [aria-keyshortcuts="Alt+Ctrl+B"] { display: none !important; }',
@@ -1655,7 +1666,7 @@ window.__ModuleLoader__.load({
         function postState(extra) {
           // 0.1.82: only the scope-request message has ever reached the extension, so all
           // client-side events (tracked / dropped / request-received / removed) ride on it.
-          const msg = { type: "dshScopeRequest", build: "2.6.1", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
+          const msg = { type: "dshScopeRequest", build: "2.6.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
           try { Object.assign(msg, extra || {}); } catch (err) { /* noop */ }
           try { window.parent.postMessage(msg, "*"); } catch (err) { /* noop */ }
         }
@@ -2015,7 +2026,7 @@ window.__ModuleLoader__.load({
           }
           return false;
         }
-        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.6.1" }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.6.2" }, "*"); } catch (err) { /* noop */ }
         window.__dshrTracked = function () { return Array.from(trackedRefs.keys()); };
         window.__dshrRemoveChip = function (nm) {
           const name = String(nm || '');
@@ -2171,8 +2182,8 @@ window.__ModuleLoader__.load({
 
         function applyZoom() {
           if (!inVscodeIframe() && !vscodeIframeHint()) return;
-          // A host that scales the iframe element itself (ext ≥ 2.1.19) owns the
-          // zoom; CSS zoom here would double it and desync popover positioning.
+          // Scale the document only when running inside a legacy Webview.
+          // New hosts size the outer frame to keep viewport units accurate.
           const value = zoom === 1 || hostScalesFrame() ? "" : String(zoom);
           try { document.documentElement.style.zoom = value; } catch (err) { /* noop */ }
           try { document.body.style.zoom = ""; } catch (err) { /* noop */ }
@@ -2223,7 +2234,7 @@ window.__ModuleLoader__.load({
             setTimeout(compactNativeStatsLine, 800);
             applyZoom();
             // Scope is owned by apply()-level listener; ask again in case early posts were dropped.
-            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.1", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
             return;
           }
           if (msg.type === "dshChromeState") {
@@ -4533,7 +4544,7 @@ window.__ModuleLoader__.load({
               try { ok = !!(window.__dshrRemoveChip && window.__dshrRemoveChip(nm)); } catch (err) { ok = false; }
               let watch = [];
               try { watch = (window.__dshrTracked && window.__dshrTracked()) || []; } catch (err) { watch = []; }
-              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.1", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
+              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.2", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
             });
           }
           if (msg.focusComposer) {
@@ -4542,7 +4553,7 @@ window.__ModuleLoader__.load({
           if (Array.isArray(msg.paths)) windowController.update(msg.paths, Array.isArray(msg.rawPaths) ? msg.rawPaths : []);
         }
         window.addEventListener("message", onScopeFromHost);
-        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.1", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
         return function () {
           window.removeEventListener("message", onScopeFromHost);
           windowController?.dispose();
@@ -4636,7 +4647,7 @@ window.__ModuleLoader__.load({
                 };
                 conversationApi.__dshrSendWrapped = true;
                 try { window.__dshrSendWrapped = true; } catch (err) { /* noop */ }
-                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.6.1)" }, "*"); } catch (err) { /* noop */ }
+                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.6.2)" }, "*"); } catch (err) { /* noop */ }
                 if (!window.__dshrStatClick) {
                   window.__dshrStatClick = true;
                   document.addEventListener("click", annoWatchContextPopover, true);

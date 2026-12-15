@@ -210,3 +210,14 @@ test('standalone DSH keeps its layout, and the obsolete narrow-panel warning is 
   assert.ok(!h.styles.some(s => s.id === 'dsh-review-iframe-sidebar'))
   assert.doesNotMatch(source, /侧栏太窄|rightbarToastCooldown/)
 })
+
+test('a narrow Webview gets a full-width drawer with the native close action', t => {
+  const h = mount([])
+  t.after(h.dispose)
+  const css = h.styles.find(s => s.id === 'dsh-review-iframe-sidebar').textContent
+  assert.match(css, /@media \(width < 900px\)/)
+  assert.match(css, /--dsh-sidebar-right-panel-width: 100vw !important/)
+  assert.match(css, /\[data-side="rightbar"\].*display: none/)
+  assert.doesNotMatch(css, /\[data-sidebar-right-toggle\].*display: none/)
+  assert.ok(css.includes('[data-sidebar-right-open]:not([hidden] *)'))
+})

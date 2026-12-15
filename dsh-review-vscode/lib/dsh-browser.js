@@ -295,7 +295,7 @@ function normalizeChrome(raw) {
  */
 function chromeQuery(chrome) {
   const c = normalizeChrome(chrome)
-  return '_dshRail=' + encodeURIComponent(c.railSide)
+  return '_dshFrameZoom=1&_dshRail=' + encodeURIComponent(c.railSide)
     + '&_dshHidden=' + (c.railHidden ? '1' : '0')
     + '&_dshZoom=' + encodeURIComponent(String(c.zoom))
 }
@@ -561,7 +561,9 @@ function dshWebviewHtml(url, opts) {
     'html, body { width:100%; height:100%; margin:0; padding:0; overflow:hidden; background:var(--vscode-sideBar-background,#1e1e1e); color:var(--vscode-foreground,#ccc); font:13px/1.45 var(--vscode-font-family,system-ui,sans-serif); }' +
     'body { position:relative; display:flex; flex-direction:column; }' +
     loadingStyle +
-    'iframe { display:block; flex:1; width:100%; border:0; background:inherit; }' +
+    // Zoom the iframe boundary. DSH then measures the same viewport for
+    // its JS layout, CSS breakpoints and fullscreen panel (100vw).
+    'iframe { display:block; position:absolute; inset:0; width:100%; height:100%; border:0; background:inherit; zoom:' + chrome.zoom + '; }' +
     '#overlay { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:24px; box-sizing:border-box; text-align:center; background:var(--vscode-sideBar-background,#1e1e1e); }' +
     '#overlay.hidden { display:none; }' +
     '#overlay h1 { margin:0; font-size:15px; font-weight:600; }' +
@@ -794,7 +796,9 @@ function dshWebviewHtml(url, opts) {
     '      pasteLog("parent image request hadText=" + !!msg.hadText);' +
     '      forwardParentImages(!!msg.hadText);' +
     '    } else if (msg.type === "dshChromeState") {' +
-    '      dshChrome = { railSide: msg.railSide === "right" ? "right" : "left", railHidden: !!msg.railHidden, zoom: Number(msg.zoom) || 1 };' +
+    '      var zoom = Math.min(2, Math.max(0.5, Number(msg.zoom) || 1));' +
+    '      dshChrome = { railSide: "left", railHidden: true, zoom: zoom };' +
+    '      frame.style.zoom = String(zoom);' +
     '      vscode.postMessage(msg);' +
     '    } else if (msg.type === "dshViewActive" || msg.type === "dshOpenExternal" || msg.type === "dshOpenFile" || msg.type === "dshOpenPlan" || msg.type === "dshScopeApplied" || msg.type === "dshScopeViolation" || msg.type === "dshScopeMissing" || msg.type === "dshWorkspaceCreated" || msg.type === "dshScopeRequest" || msg.type === "dshCopyText" || msg.type === "dshPasteRequest" || msg.type === "dshInsertResult" || msg.type === "dshShowCommands" || msg.type === "dshAnnoDelete" || msg.type === "dshAnnoConsumed" || msg.type === "dshAnnoPrepareReq") {' +
     '      vscode.postMessage(msg);' +
