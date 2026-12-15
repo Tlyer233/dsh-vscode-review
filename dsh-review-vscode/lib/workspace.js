@@ -12,7 +12,8 @@ function installWorkspace(context, log) {
   let controller,
     result,
     jobs,
-    busy = false,
+    pending,
+    checking,
     current,
     disposed = false
   const manualKey = 'dshReview.endpoint'
@@ -32,8 +33,9 @@ function installWorkspace(context, log) {
     return host ? 'SSH · ' + host : '本机'
   }
   function reset() {
-    controller?.abort()
+    const previous = controller
     controller = null
+    previous?.abort()
     jobs?.disconnect()
     jobs = null
     result?.close?.()
@@ -59,15 +61,37 @@ function installWorkspace(context, log) {
     setFrameBaseUrl(url)
     reloadDshWebview(true)
   }
-  async function run(action = 'connect') {
-    if (busy || disposed) return
-    busy = true
+  function notify(message) {
+    log(message)
+    const token = controller
+    void vscode.window.showErrorMessage('DSH Review · ' + message, '重试').then(choice => {
+      if (choice === '重试' && !disposed && token === controller) void run()
+    })
+  }
+  function failed(message) {
+    show({ kind: 'error' })
+    if (state.dshView?.visible) notify(message)
+  }
+  async function stopped() {
     reset()
-    controller = new AbortController()
+    // Clear the old iframe before hiding it. Only a new reveal may reconnect.
+    show({ kind: 'stopped' })
+    if (state.dshView?.visible) await vscode.commands.executeCommand('workbench.action.closeAuxiliaryBar')
+  }
+  function run(action = 'connect') {
+    if (disposed) return Promise.resolve()
+    if (!pending) pending = perform(action).finally(() => { pending = undefined })
+    return pending
+  }
+  async function perform(action) {
+    const stopping = action === 'stop'
+    // A refused stop must leave a working connection and draft intact.
+    if (!stopping) reset()
+    controller ??= new AbortController()
     const token = controller
     try {
       if (!vscode.workspace.isTrusted) throw Error('请先信任当前工作区。')
-      show({ kind: 'loading' })
+      if (!stopping) show({ kind: 'loading' })
       const selected = context.workspaceState.get(manualKey)
       // Keep local Windows installs and existing manual desktop setups usable.
       const legacyLocal =
@@ -94,7 +118,7 @@ function installWorkspace(context, log) {
               open(proxy.url, '本机 · 传统模式')
             },
             onError: () => {
-              if (controller === token) show({ kind: 'error', message: '本机代理无法启动。' })
+              if (controller === token) failed('本机代理无法启动。')
             },
           })
           result = proxy
@@ -120,15 +144,20 @@ function installWorkspace(context, log) {
         onClose: () => {
           if (token !== controller || disposed) return
           reset()
-          show({ kind: 'error', message: '连接已断开。请检查工作区服务并重新检测。' })
+          failed('连接已断开。请检查工作区服务。')
         },
       })
       if (token !== controller || disposed) {
         r.close?.()
         return
       }
-      result = r
       log('DSH ' + (r.version || '') + ' ' + r.kind)
+      if (r.kind === 'stopped') return await stopped()
+      if (stopping) {
+        r.close?.()
+        throw Error('无法确认服务已停止，请检查工作区运行环境。')
+      }
+      result = r
       if (r.kind !== 'ready') {
         show(r)
         return
@@ -145,11 +174,25 @@ function installWorkspace(context, log) {
       }
     } catch (e) {
       if (disposed || token !== controller) return
-      log(e.message)
-      show({ kind: 'error', message: e.message })
-    } finally {
-      busy = false
+      if (stopping && current?.kind === 'active') {
+        log(e.message)
+        void vscode.window.showErrorMessage('DSH Review · ' + e.message)
+      } else failed(e.message)
     }
+  }
+  // A retained Webview is resolved only once. Probe the existing bridge on
+  // each reveal without rebuilding a healthy chat or losing its draft.
+  async function reveal() {
+    if (disposed || pending) return pending
+    if (current?.kind !== 'active') return run()
+    if (!result?.healthy) return // Explicit manual URL.
+    if (checking) return checking
+    const token = controller
+    const live = result
+    checking = live.healthy().then(ok => {
+      if (!ok && token === controller && !disposed && state.dshView?.visible) return run()
+    }).finally(() => { checking = undefined })
+    return checking
   }
   async function manual() {
     const value = await vscode.window.showInputBox({
@@ -170,7 +213,8 @@ function installWorkspace(context, log) {
     await run()
   }
   async function control(action) {
-    if (busy) return
+    if (pending) await pending
+    if (disposed) return
     if (
       context.workspaceState.get(manualKey) ||
       cfg().get('connectionMode') === 'manual' ||
@@ -178,7 +222,9 @@ function installWorkspace(context, log) {
     ) {
       if (remote() || context.workspaceState.get(manualKey))
         return vscode.window.showInformationMessage('手动连接的服务请在原机器上管理。')
-      return action === 'stop' ? legacy.stopDsh() : legacy.restartDsh()
+      if (action !== 'stop') return legacy.restartDsh()
+      await legacy.stopDsh()
+      return stopped()
     }
     const verb = action === 'restart' ? '重启' : '停止'
     const ok = await vscode.window.showWarningMessage(
@@ -186,7 +232,10 @@ function installWorkspace(context, log) {
       { modal: true },
       verb
     )
-    if (ok === verb) await run(action)
+    if (ok === verb) {
+      if (pending) await pending
+      await run(action)
+    }
   }
   function register(id, callback) {
     context.subscriptions.push(vscode.commands.registerCommand('dshReview.' + id, callback))
@@ -229,6 +278,10 @@ function installWorkspace(context, log) {
   })
   return {
     open: () => run(),
+    reveal,
+    timeout() {
+      if (current?.kind === 'active' && state.dshView?.visible) notify('侧栏加载超时。')
+    },
     active: () => current?.kind === 'active',
     ready(view) {
       if (view === state.dshView && current?.kind === 'active') view.description = current.description

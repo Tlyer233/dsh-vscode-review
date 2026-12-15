@@ -58,8 +58,13 @@ function scratch(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
   return dir
 }
-function trial(t, version, legacy = false, action = 'connect') {
+function trial(t, version, legacy = false, action = 'connect', stale = false) {
   const home = scratch(t)
+  const lock = path.join(home, '.local/share/dsh-review/setup.lock')
+  if (stale) {
+    fs.mkdirSync(lock, { recursive: true })
+    fs.writeFileSync(path.join(lock, 'worker-99999999'), '')
+  }
   const dir = path.join(home, 'bin')
   fs.mkdirSync(dir)
   if (legacy) fs.mkdirSync(path.join(home, '.dsh/sessions'), { recursive: true })
@@ -80,9 +85,14 @@ function trial(t, version, legacy = false, action = 'connect') {
   })
   assert.equal(r.stderr, '')
   assert.match(r.stdout, /^DSH_REVIEW /)
+  if (stale) assert.equal(fs.existsSync(lock), false)
   return JSON.parse(r.stdout.slice('DSH_REVIEW '.length))
 }
 test('missing CLI waits for consent', (t) => assert.equal(trial(t, null).kind, 'missing'))
+test('stop succeeds with no listener, even without a CLI or after an interrupted setup', t => {
+  assert.equal(trial(t, null, true, 'stop').kind, 'stopped')
+  assert.equal(trial(t, '0.3.0-rc.2', false, 'stop', true).kind, 'stopped')
+})
 test('incompatible CLI is preserved', (t) => assert.equal(trial(t, '0.3.0-rc.3').kind, 'unsupported'))
 test('orphaned user data blocks an automatic downgrade', (t) =>
   assert.match(trial(t, null, true, 'install').message, /已有 DSH/))
@@ -161,9 +171,37 @@ test('startup and reconnect show the local theme-aware whale without text or pro
     assert.match(html, /role="status" aria-label="正在加载 DSH"/)
     assert.doesNotMatch(html, /<progress|<button|<h1|<script|SSH · 3080/)
   }
-  for (const kind of ['missing', 'tooling', 'node', 'error', 'pending', 'unsupported', 'native', 'stopped']) {
+  for (const kind of ['error', 'stopped']) {
+    const html = setupHtml('本机', { kind, message: 'old error' })
+    assert.ok(html.includes(logo))
+    assert.doesNotMatch(html, /<button|未连接到工作区|服务已停止|old error/)
+  }
+  for (const kind of ['missing', 'tooling', 'node', 'pending', 'unsupported', 'native']) {
     const html = setupHtml('本机', { kind })
     assert(!html.includes(logo))
     assert.match(html, /<button data-action=/)
+  }
+})
+
+test('stop leaves unrelated listeners alone even if their page mentions DSH', async t => {
+  const { execFile } = require('node:child_process')
+  const exec = require('node:util').promisify(execFile)
+  const home = scratch(t)
+  const runtime = require.resolve('../dsh-review-vscode/lib/host-runtime')
+  let text = 'Other application'
+  const server = http.createServer((req, res) => res.end(text))
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const port = server.address().port
+  for (const body of ['Other application', 'DeepSeek Harness']) {
+    text = body
+    const { stdout } = await exec(process.execPath, ['-e',
+      'require(process.argv[1]).prepare({action:"stop",port:Number(process.argv[2])}).then(()=>console.log("stopped"),()=>console.log("refused"))',
+      runtime, String(port)], {
+      env: { HOME: home, PATH: '/usr/bin:/bin', DSH_REVIEW_CLI: path.join(home, 'bin/dsh') },
+      timeout: 10000,
+    })
+    assert.equal(stdout.trim(), 'refused')
+    assert.equal(await request(port, '/'), body)
   }
 })

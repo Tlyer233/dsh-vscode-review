@@ -190,6 +190,13 @@ async function connect({
     }
     const localPort = result.kind === 'native' && !host ? port : windowPort
     const url = 'http://127.0.0.1:' + localPort
+    async function healthy() {
+      if (closed || exited) return false
+      try {
+        const status = JSON.parse(await request(localPort, '/dsh-review/status'))
+        return status.protocol === 1 && status.bridge === bridge.version
+      } catch { return false }
+    }
     if (result.kind === 'ready') {
       let verified = false
       for (let n = 0; n < 5 && !closed; n++) {
@@ -203,10 +210,7 @@ async function connect({
       // During a cold start the login provider may not yet be registered.
       let ready=false
       for (let n=0; n<5 && !closed; n++) {
-        try {
-          const status=JSON.parse(await request(localPort,'/dsh-review/status'))
-          ready=status.protocol===1 && status.bridge===bridge.version
-        } catch {}
+        ready = await healthy()
         if (ready) break
         await sleep(350)
       }
@@ -214,7 +218,7 @@ async function connect({
     }
     if (closed || (exited && (result.kind !== 'native' || host))) throw Error('工作区连接已断开')
     live = true
-    return { ...result, port: localPort, url, close }
+    return { ...result, port: localPort, url, close, healthy }
   } catch (e) {
     close()
     throw e

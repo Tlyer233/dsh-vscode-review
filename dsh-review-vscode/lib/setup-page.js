@@ -54,18 +54,16 @@ function screen(s) {
     case 'pending':
       return [
         '等待桥接插件生效',
-        '磁盘上的插件已经就绪。重启会中断正在执行的任务，若使用外部启动器，请在原处重启。',
+        '磁盘上的插件已经就绪，重启 DSH 后生效。重启会中断正在执行的任务。',
         ['restart', 'retry'],
       ]
-    case 'stopped':
-      return ['服务已停止', '打开连接时将在工作区机器启动 DSH。', ['retry']]
     default:
-      return ['未连接到工作区', s.message || '请检查工作区连接。', ['retry', 'manual']]
+      return ['', '', []]
   }
 }
 function setupHtml(host, s) {
-  if (s.kind === 'loading') return loadingHtml()
   const [headline, detail, actions] = screen(s)
+  if (!actions.length) return loadingHtml()
   const nonce = randomBytes(16).toString('hex')
   return (
     '<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">' +

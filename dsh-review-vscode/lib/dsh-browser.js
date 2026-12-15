@@ -4,7 +4,7 @@
  * dsh sidebar: full-height iframe + message bridge + workbench scope.
  *
  * Reload is done by the extension host rewriting webview.html (Restart /
- * overlay 刷新). Never depends on webview JS being alive.
+ * 刷新). Never depends on webview JS being alive.
  * Cover the iframe until the DSH bridge reports that the composer is mounted.
  */
 
@@ -409,7 +409,6 @@ function dshWebviewHtml(url, opts) {
   const src = safe + (u.indexOf('?') >= 0 ? '&' : '?') + '_dshVscode=' + DSH_BOOT_ID + '&_t=' + Date.now() + '&' + chromeQuery(chrome)
   const overlayKind = opts && opts.overlay
   const deferFrame = overlayKind === 'offline' || overlayKind === 'restarting' || !!(opts && opts.deferFrame)
-  const offline = overlayKind === 'offline'
   const frameSrc = deferFrame ? 'about:blank' : src
   return '' +
     '<!DOCTYPE html>' +
@@ -422,28 +421,14 @@ function dshWebviewHtml(url, opts) {
     // Zoom the iframe boundary. DSH then measures the same viewport for
     // its JS layout, CSS breakpoints and fullscreen panel (100vw).
     'iframe { display:block; position:absolute; inset:0; width:100%; height:100%; border:0; background:inherit; zoom:' + chrome.zoom + '; }' +
-    '#overlay { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:24px; box-sizing:border-box; text-align:center; background:var(--vscode-sideBar-background,#1e1e1e); }' +
-    '#overlay.hidden { display:none; }' +
-    '#overlay h1 { margin:0; font-size:15px; font-weight:600; }' +
-    '#overlay p { margin:0; max-width:280px; opacity:0.85; }' +
-    '#overlay .url { font-family:var(--vscode-editor-font-family,monospace); font-size:11px; opacity:0.65; word-break:break-all; }' +
-    '#overlay a.btn { margin-top:4px; padding:8px 16px; font:inherit; text-decoration:none; color:var(--vscode-button-foreground,#fff); background:var(--vscode-button-background,#0e639c); border-radius:2px; }' +
-    '#overlay a.btn:hover { background:var(--vscode-button-hoverBackground,#1177bb); }' +
     '</style></head>' +
     '<body>' +
-    loadingMark(offline) +
+    loadingMark() +
     '<iframe id="dsh-frame" src="' + frameSrc + '" allow="clipboard-read; clipboard-write"></iframe>' +
-    '<div id="overlay" class="' + (offline ? '' : 'hidden') + '" role="status">' +
-    '  <h1>DSH 未连接</h1>' +
-    '  <p>请确认工作区机器上的 DSH 服务正在运行，再点击刷新。</p>' +
-    '  <p class="url">' + safe + '</p>' +
-    '  <a class="btn" href="command:dshReview.reloadSidebar">刷新</a>' +
-    '</div>' +
     `<script nonce="${nonce}">` +
     '  var vscode = acquireVsCodeApi();' +
     '  var frame = document.getElementById("dsh-frame");' +
     '  var loading = document.getElementById("dsh-loading");' +
-    '  var overlay = document.getElementById("overlay");' +
     '  var connected = false;' +
     '  var frameOrigin = ' + JSON.stringify(frameOrigin) + ';' +
     '  var windowScope = ' + initialScope + ';' +
@@ -452,23 +437,20 @@ function dshWebviewHtml(url, opts) {
     '  }' +
     '  var dshChrome = ' + JSON.stringify(chrome) + ';' +
     '  var watchdog;' +
-    '  function showOffline() {' +
+    '  function reportTimeout() {' +
     '    if (connected) return;' +
-    '    loading.hidden = true;' +
-    '    overlay.classList.remove("hidden");' +
+    '    vscode.postMessage({ type: "dshLoadTimeout" });' +
     '  }' +
     '  function beginLoading() {' +
     '    connected = false;' +
-    '    overlay.classList.add("hidden");' +
     '    loading.hidden = false;' +
     '    clearTimeout(watchdog);' +
-    '    watchdog = setTimeout(showOffline, 15000);' +
+    '    watchdog = setTimeout(reportTimeout, 30000);' +
     '  }' +
     '  function hideOverlay() {' +
     '    connected = true;' +
     '    clearTimeout(watchdog);' +
     '    loading.hidden = true;' +
-    '    overlay.classList.add("hidden");' +
     '  }' +
     (deferFrame ? '' : '  beginLoading();') +
     '  function reloadFrame(force) {' +
@@ -627,7 +609,7 @@ function dshWebviewHtml(url, opts) {
     '      } else if (["dshInsertText","dshInsertRefs","dshPasteText","dshPasteImages","dshAnnoDock","dshRemoveReference","dshAnnoPrepared","dshAnnoFocus","dshAnnoProg","dshFocusComposer"].includes(msg.type)) {' +
     '        frame.contentWindow.postMessage(msg, frameOrigin);' +
     '        if (msg.type === "dshInsertText" || msg.type === "dshInsertRefs") frame.focus();' +
-    '      } else if (msg.type === "dshHostStatus" && !msg.up) showOffline();' +
+    '      } else if (msg.type === "dshHostStatus" && !msg.up) reportTimeout();' +
     '      else if (msg.type === "dshReload") reloadFrame(!!msg.force);' +
     '      return;' +
     '    }' +
@@ -647,7 +629,7 @@ function dshWebviewHtml(url, opts) {
     '      vscode.postMessage({ type: "dshBridgeHello" });' +
     '      hideOverlay();' +
     '    } else if (msg.type === "dshHostStatus") {' +
-    '      if (!msg.up) showOffline();' +
+    '      if (!msg.up) reportTimeout();' +
     '    } else if (msg.type === "dshPasteLog") {' +
     '      vscode.postMessage(msg);' +
     '    } else if (msg.type === "dshPasteImageRequest") {' +
@@ -715,7 +697,7 @@ function reloadDshWebview(force, opts) {
   return true
 }
 
-/** Show offline overlay after Stop (rewrites html; does not start dsh). */
+/** Park the frame after a manual launch fails. */
 function showDshOfflineOverlay() {
   return reloadDshWebview(true, { overlay: 'offline' })
 }
@@ -1076,11 +1058,12 @@ function setupDshBrowser(context, connection) {
       view.description = ''
 
       view.webview.onDidReceiveMessage((msg) => {
-        if (!msg) return
+        if (!msg || state.dshView !== view) return
         if (!connection.active()) {
           if (msg.type === 'setup') void connection.handle(msg.action)
           return
         }
+        if (msg.type === 'dshLoadTimeout') return connection.timeout()
         if (msg.type === 'dshClientBuild') {
           state.log('[client] 正在运行的 dsh 客户端构建 = ' + String(msg.version || '?'))
           return
@@ -1309,10 +1292,18 @@ function setupDshBrowser(context, connection) {
 
       state.dshView = view
       state.dshVisible = !!view.visible
-      void connection.open().then(() => { if (state.dshView === view && connection.active()) postScope(view) })
-      view.onDidChangeVisibility(() => {
+      let first = true
+      async function reveal() {
+        if (state.dshView !== view) return
         state.dshVisible = !!view.visible
-      })
+        if (!view.visible) return
+        const opening = first ? connection.open() : connection.reveal()
+        first = false
+        await opening
+        if (state.dshView === view && view.visible && connection.active()) postScope(view)
+      }
+      view.onDidChangeVisibility(reveal)
+      void reveal()
       view.onDidDispose(() => {
         if (state.dshView === view) {
           state.dshView = null

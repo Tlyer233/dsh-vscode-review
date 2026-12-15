@@ -702,9 +702,7 @@ async function stopDsh() {
   vscode.window.showInformationMessage(
     killed > 0 ? 'dsh stopped (port ' + port + ')' : 'dsh is not running (port ' + port + ')',
   )
-  // Do not reload iframe after stop — that would only black-screen and could
-  // disturb a shared mental model with a browser tab. Show offline overlay instead.
-  showDshOfflineOverlay()
+  // The workspace controller dismisses the sidebar once the stop completes.
 }
 
 /**

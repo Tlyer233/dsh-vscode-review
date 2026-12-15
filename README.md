@@ -2,7 +2,7 @@
 
 在 VS Code 辅助侧栏使用 DeepSeek Harness（DSH）。本地窗口连接本机 DSH，Remote-SSH 窗口连接远端 DSH。扩展包已包含 DSH 桥接插件，只需在本机 VS Code 安装一次。
 
-[下载 2.6.3 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.6.3.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
+[下载 2.6.4 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.6.4.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
 
 ## 安装与升级
 
@@ -13,8 +13,18 @@
 也可用命令行安装下载的文件。
 
 ```sh
-code --install-extension ./dsh-review-vscode-2.6.3.vsix
+code --install-extension ./dsh-review-vscode-2.6.4.vsix
 ```
+
+## 打开、停止和重启
+
+在 macOS 或 Linux 工作区使用默认连接模式时，打开侧栏会连接已有的 DSH。已安装但没有运行时，扩展会在工作区机器上启动它。未安装时会先提示安装。切回侧栏会重新检查连接，连接正常时保留当前对话和输入草稿。
+
+- **隐藏侧栏或退出 VS Code** 会保留 DSH 后台服务，定时任务可以继续运行。
+- **停止** 会停止当前工作区机器上的 DSH 并收起辅助侧栏。服务已经停止时也能直接收起。下次打开侧栏才会重新启动。
+- **重启** 会等待原进程退出后再启动服务。停止和重启会影响同一台机器上共用该服务的其他窗口和任务。
+
+扩展会核对端口监听者和服务归属。手动启动的本机 DSH 也可在确认身份后停止。遇到端口冲突、身份不明或连接失败时，VS Code 会显示通知。通过自定义网址连接的服务仍由原主机管理。
 
 ## 如何切换会话
 
@@ -75,7 +85,7 @@ VS Code 内固定使用浮动会话列表、当前窗口过滤和按需新建工
 | 添加终端选区 | 连按两次 ⌘U | 连按两次 Ctrl+Alt+U |
 | 重载聚焦中的侧栏 | Ctrl+R | Ctrl+R |
 
-在 DSH 的插件设置中可以调整文件和代码片段的引用方式、配置文件链接的打开位置，或开启后台任务终端。需要结束任务时，在命令面板运行 **DSH Review: 停止 dsh 后台任务**。
+在 DSH 的插件设置中可以调整文件和代码片段的引用方式，或开启后台任务终端。需要结束任务时，在命令面板运行 **DSH Review: 停止 dsh 后台任务**。
 
 ## 连接与兼容性
 

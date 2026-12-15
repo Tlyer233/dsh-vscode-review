@@ -105,7 +105,93 @@ function unitText(cli, port) {
     '',
   ].join('\n')
 }
-function manage(cli, port, action, alreadyRunning) {
+// Use the listener, not the mere presence of a LaunchAgent or systemd unit.
+// A user can start the same DSH from a terminal while another unit is idle.
+function listener(port) {
+  let pids
+  try {
+    const output = run(process.platform === 'darwin' ? '/usr/sbin/lsof' : 'lsof',
+      ['-nP', '-iTCP:' + port, '-sTCP:LISTEN', '-Fp'])
+    pids = [...output.matchAll(/^p(\d+)$/gm)].map(m => Number(m[1]))
+  } catch {
+    if (process.platform !== 'linux') return
+    const output = run('ss', ['-H', '-ltnp', 'sport = :' + port])
+    pids = [...output.matchAll(/\bpid=(\d+),/g)].map(m => Number(m[1]))
+  }
+  const [pid] = pids
+  if (new Set(pids).size !== 1 || !(pid > 1) || pid === process.pid) return
+  let ps
+  try { ps = run('/bin/ps', ['-ww', '-p', String(pid), '-o', 'uid=', '-o', 'command=']) }
+  catch { return }
+  const match = /^(\d+)\s+(.+)$/.exec(ps)
+  if (match && Number(match[1]) === process.getuid()) return { pid, command: match[2] }
+}
+
+function matchesCli(command, cli) {
+  if (!cli) return false
+  const candidates = new Set([cli])
+  try { candidates.add(fs.realpathSync(cli)) } catch {}
+  const entry = command.replace(/^(?:\/\S*\/)?node\s+/, '')
+  for (const name of candidates) {
+    if (entry !== name && !entry.startsWith(name + ' ')) continue
+    const args = entry.slice(name.length).trim()
+    const profileFlag = /(?:^|\s)--profile(?:=|\s+)(\S+)/.exec(args)
+    if (profileFlag) return profileFlag[1] === 'web'
+    return !args || /^(?:web(?:\s|$)|--)/.test(args)
+  }
+  return false
+}
+
+function ownerOf(pid) {
+  if (process.platform === 'darwin') {
+    const id = 'gui/' + process.getuid() + '/' + label
+    let info
+    try { info = run('/bin/launchctl', ['print', id]) } catch { return }
+    if (Number(/^\s*pid = (\d+)$/m.exec(info)?.[1]) === pid) return id
+  } else if (process.platform === 'linux') {
+    // A shell wrapper is common. The actual Node process is in its unit's
+    // cgroup even when it is not the service's MainPID.
+    const groups = fs.readFileSync('/proc/' + pid + '/cgroup', 'utf8').split('\n')
+    for (const unit of ['dsh-web.service', 'dsh-review-web.service']) {
+      if (!groups.some(group => group.endsWith('/' + unit))) continue
+      const group = run('systemctl', ['--user', 'show', unit, '-p', 'ControlGroup', '--value'])
+      if (group && groups.some(line => line.endsWith(':' + group))) return unit
+    }
+  }
+}
+
+async function stopService(cli, port) {
+  const before = await check(port)
+  if (before === 'free') return
+  if (before !== 'dsh') throw Error('端口 ' + port + ' 已被其他服务占用，未改动该服务')
+  const target = listener(port)
+  if (!target) {
+    if ((await check(port)) === 'free') return
+    throw Error('无法确认当前用户的 DSH 监听进程，未停止任何服务。')
+  }
+  const owner = ownerOf(target.pid)
+  if (!owner && !matchesCli(target.command, cli)) throw Error('监听进程与当前 DSH 命令不匹配，未停止任何服务。')
+  // Resolve again immediately before dispatch. Do not follow a recycled port.
+  const live = listener(port)
+  if (!live || live.pid !== target.pid || live.command !== target.command) {
+    if ((await check(port)) === 'free') return
+    throw Error('监听进程已变化，请重试。')
+  }
+  if (owner && process.platform === 'darwin') run('/bin/launchctl', ['bootout', owner], 45000)
+  else if (owner) run('systemctl', ['--user', 'stop', owner], 45000)
+  else {
+    try { process.kill(target.pid, 'SIGTERM') }
+    catch (err) { if (err.code !== 'ESRCH') throw err }
+  }
+  const deadline = Date.now() + 15000
+  do {
+    if ((await check(port)) === 'free') return owner
+    await sleep(200)
+  } while (Date.now() < deadline)
+  throw Error('DSH 仍在监听端口 ' + port + '，未启动第二个实例。')
+}
+
+function startService(cli, port, previousOwner) {
   fs.mkdirSync(base, { recursive: true, mode: 0o700 })
   if (process.platform === 'darwin') {
     const domain = 'gui/' + process.getuid()
@@ -116,12 +202,6 @@ function manage(cli, port, action, alreadyRunning) {
       run('/bin/launchctl', ['print', id])
       active = true
     } catch {}
-    if (!active && alreadyRunning) throw Error('此 DSH 由外部程序启动。请用原启动器重启，再重新检测。')
-    if (action === 'stop') {
-      if (!active) throw Error('当前 DSH 并非扩展启动，请使用原启动器停止。')
-      run('/bin/launchctl', ['bootout', id])
-      return
-    }
     fs.mkdirSync(path.dirname(file), { recursive: true })
     if (!active) {
       const spec = agentDefinition(cli, port)
@@ -148,26 +228,24 @@ function manage(cli, port, action, alreadyRunning) {
       )
       run('/usr/bin/plutil', ['-lint', file])
       run('/bin/launchctl', ['bootstrap', domain, file])
-    } else run('/bin/launchctl', ['kickstart', ...(action === 'restart' ? ['-k'] : []), id])
+    } else run('/bin/launchctl', ['kickstart', id])
     return
   }
   if (process.platform !== 'linux') throw Error('请用系统服务启动 DSH 后重新检测')
   const ctl = (...args) => run('systemctl', ['--user', ...args], 45000)
-  let unit = 'dsh-web.service'
+  let unit = previousOwner || 'dsh-web.service'
   const existing = ctl('show', unit, '-p', 'LoadState', '--value')
   if (existing !== 'loaded') {
-    if (alreadyRunning && ctl('show', 'dsh-review-web.service', '-p', 'ActiveState', '--value') !== 'active')
-      throw Error('当前 DSH 由外部程序管理。请在原处重启。')
     unit = 'dsh-review-web.service'
     const file = path.join(home, '.config/systemd/user', unit)
-    if (!fs.existsSync(file) && action !== 'stop') {
+    if (!fs.existsSync(file)) {
       fs.mkdirSync(path.dirname(file), { recursive: true })
       fs.writeFileSync(file, unitText(cli, port), { flag: 'wx', mode: 0o600 })
       ctl('daemon-reload')
       ctl('enable', unit)
     }
   }
-  ctl(action, unit)
+  ctl('start', unit)
 }
 function check(port) {
   return new Promise((resolve) => {
@@ -190,11 +268,61 @@ function check(port) {
     req.on('error', (e) => resolve(e.code === 'ECONNREFUSED' ? 'free' : 'occupied'))
   })
 }
+async function withServiceLock(task) {
+  fs.mkdirSync(base, { recursive: true, mode: 0o700 })
+  const lock = path.join(base, 'setup.lock')
+  const owner = path.join(lock, 'worker-' + process.pid)
+  const release = () => {
+    try {
+      fs.unlinkSync(owner)
+      fs.rmdirSync(lock)
+    } catch {}
+  }
+  const deadline = Date.now() + 60000
+  for (;;) {
+    try {
+      fs.mkdirSync(lock)
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e
+      try {
+        const entries = fs.readdirSync(lock)
+        const pid = entries.length === 1 && /^worker-(\d+)$/.exec(entries[0])?.[1]
+        if (pid) {
+          try { process.kill(Number(pid), 0) } catch (err) {
+            if (err.code === 'ESRCH') {
+              fs.unlinkSync(path.join(lock, entries[0]))
+              fs.rmdirSync(lock)
+            }
+          }
+        } else if (!entries.length && Date.now() - fs.statSync(lock).mtimeMs > 600000) {
+          // Empty locks from older releases have no owner information.
+          fs.rmdirSync(lock)
+        }
+      } catch (err) { if (!['ENOENT', 'ENOTEMPTY'].includes(err.code)) throw err }
+      if (Date.now() > deadline) throw Error('另一个窗口正在配置 DSH，请稍后重试。')
+      await sleep(250)
+      continue
+    }
+    fs.writeFileSync(owner, '', { flag: 'wx', mode: 0o600 })
+    break
+  }
+  // A window may be closed while its SSH worker is still starting DSH.
+  process.once('exit', release)
+  try { return await task() } finally {
+    process.removeListener('exit', release)
+    release()
+  }
+}
+
 async function prepare({ action, port, bridge }, progress = () => {}) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw Error('DSH 端口无效')
   let cli = process.env.DSH_REVIEW_CLI
   const privateCli = path.join(base, 'cli/node_modules/.bin/dsh')
   if (!cli && fs.existsSync(privateCli)) cli = privateCli
+  if (action === 'stop') {
+    await withServiceLock(() => stopService(cli, port))
+    return { kind: 'stopped' }
+  }
   const before = await check(port)
   if (before === 'occupied') throw Error('端口 ' + port + ' 已被其他服务占用，未改动该服务')
   if (!cli) {
@@ -225,10 +353,6 @@ async function prepare({ action, port, bridge }, progress = () => {}) {
   }
   const version = run(cli, ['--version']).split(/\s+/).pop().replace(/^v/, '')
   if (!compatible(version, bridge)) return { kind: before === 'dsh' ? 'native' : 'unsupported', version }
-  if (action === 'stop') {
-    manage(cli, port, 'stop', before === 'dsh')
-    return { kind: 'stopped', version }
-  }
   const tools = path.join(base, 'tools')
   process.env.PATH += path.delimiter + path.join(tools, 'node_modules/.bin')
   if (!installed(path.join(profile, 'node_modules/dsh-review'), bridge)) {
@@ -256,34 +380,23 @@ async function prepare({ action, port, bridge }, progress = () => {}) {
   const dir = path.join(profile, 'node_modules/dsh-review')
   let changed = false
   if (!installed(dir, bridge) || before === 'free' || action === 'restart') {
-    fs.mkdirSync(base, { recursive: true })
-    const lock = path.join(base, 'setup.lock')
-    if (fs.existsSync(lock) && Date.now() - fs.statSync(lock).mtimeMs > 600000) {
-      try {
-        fs.rmdirSync(lock)
-      } catch {}
-    }
-    try {
-      fs.mkdirSync(lock)
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e
-      throw Error('另一个窗口正在配置 DSH，请稍后重新检测。')
-    }
-    try {
+    await withServiceLock(async () => {
+      // Another window may already have started DSH while we waited.
+      const now = await check(port)
+      if (now === 'occupied') throw Error('端口 ' + port + ' 已被其他服务占用，未改动该服务')
       progress('正在校验和安装桥接插件')
       changed = ensureBridge(cli, bridge)
-      if (before === 'free' || action === 'restart') {
+      if (now === 'free' || action === 'restart') {
+        const owner = now === 'dsh' ? await stopService(cli, port) : undefined
         progress('正在等待 DSH 后台服务')
-        manage(cli, port, action === 'restart' ? 'restart' : 'start', before === 'dsh')
+        startService(cli, port, owner)
         for (let n = 0; n < 90; n++) {
           if ((await check(port)) === 'dsh') break
           await sleep(500)
         }
         if ((await check(port)) !== 'dsh') throw Error('后台 DSH 尚未就绪，请检查服务后重新检测')
       }
-    } finally {
-      fs.rmdirSync(lock)
-    }
+    })
   }
   let linger
   if (process.platform === 'linux') {
@@ -293,4 +406,4 @@ async function prepare({ action, port, bridge }, progress = () => {}) {
   }
   return { kind: 'ready', version, changed, linger, home, data }
 }
-module.exports = { prepare, compatible, installed, unitText, agentDefinition, ensureBridge, check }
+module.exports = { prepare, compatible, installed, unitText, agentDefinition, ensureBridge, check, matchesCli }
