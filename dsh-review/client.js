@@ -544,37 +544,28 @@ window.__ModuleLoader__.load({
       }
     }
 
-    // DSH renders a fixed-width child even when the rail track is zero.
-    // Preserve the chat and files tracks as React changes the grid on resize.
-    let railColsObserver, railFrame;
+    // Keep the floating session list in sync with DSH's drawer state.
+    let sidebarStateObserver, sidebarFrame;
     function observeFrame() {
       const frame = document.querySelector('[data-slot="root"] > *');
-      if (frame && railFrame === frame) return;
-      railColsObserver?.disconnect();
-      railFrame = frame;
+      if (frame && sidebarFrame === frame) return;
+      sidebarStateObserver?.disconnect();
+      sidebarFrame = frame;
       if (frame) {
-        railColsObserver = new MutationObserver(syncSidebar);
-        railColsObserver.observe(frame, {
-          attributes: true, attributeFilter: ["style", "data-sidebar-drawer", "data-sidebar-collapsed"],
+        sidebarStateObserver = new MutationObserver(syncSidebar);
+        sidebarStateObserver.observe(frame, {
+          attributes: true, attributeFilter: ["data-sidebar-drawer", "data-sidebar-collapsed"],
         });
         syncSidebar();
       } else {
-        railColsObserver = new MutationObserver(observeFrame);
-        railColsObserver.observe(document.body, { childList: true, subtree: true });
+        sidebarStateObserver = new MutationObserver(observeFrame);
+        sidebarStateObserver.observe(document.body, { childList: true, subtree: true });
       }
     }
 
     function syncSidebar() {
       const frame = document.querySelector('[data-slot="root"] > *');
       if (!frame) return;
-      const cols = frame.style.gridTemplateColumns;
-      const next = cols.replace(/^[\d.]+px\s+/, "0px ");
-      // The collapsed rail can reserve 56px via an !important media rule.
-      // Only override a known px rail track. Keep DSH's live file-panel width.
-      if (next.startsWith("0px ") &&
-          (next !== cols || frame.style.getPropertyPriority("grid-template-columns") !== "important")) {
-        frame.style.setProperty("grid-template-columns", next, "important");
-      }
       const open = document.documentElement.classList.contains("dsh-float-open");
       const drawer = frame.hasAttribute("data-sidebar-drawer");
       const collapsed = frame.hasAttribute("data-sidebar-collapsed");
@@ -722,6 +713,10 @@ window.__ModuleLoader__.load({
       const col = ' [data-slot="root"] > * > :has(> [data-slot="sidebar"])';
       const sr = 'html.dsh-rail-float.dsh-float-open' + col + ' [data-slot="sidebar"] > :first-child';
       return [
+        // DSH sizes the right panel and its drag handle using all three
+        // native tracks. Span the hidden navigation track with the center
+        // instead of changing the grid and leaving a gap next to the panel.
+        root + ' > * > :has(+ [data-rightbar-col]) { grid-column: 1 / 3 !important; }',
         'html.dsh-rail-float:not(.dsh-float-open)' + col + ' { display: none !important; }',
         'html.dsh-rail-float.dsh-float-open' + col + ' { width: 0 !important; min-width: 0 !important; overflow: visible !important; transform: none !important; z-index: 90 !important; }',
         root + ' [data-sidebar-toggle], ' + root + ' [data-sidebar-opener], ' + root + ' [data-sidebar-mask], ' + root + ' [aria-keyshortcuts="Alt+Meta+B"], ' + root + ' [aria-keyshortcuts="Alt+Ctrl+B"] { display: none !important; }',
@@ -1660,7 +1655,7 @@ window.__ModuleLoader__.load({
         function postState(extra) {
           // 0.1.82: only the scope-request message has ever reached the extension, so all
           // client-side events (tracked / dropped / request-received / removed) ride on it.
-          const msg = { type: "dshScopeRequest", build: "2.6.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
+          const msg = { type: "dshScopeRequest", build: "2.6.1", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
           try { Object.assign(msg, extra || {}); } catch (err) { /* noop */ }
           try { window.parent.postMessage(msg, "*"); } catch (err) { /* noop */ }
         }
@@ -2020,7 +2015,7 @@ window.__ModuleLoader__.load({
           }
           return false;
         }
-        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.6.0" }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.6.1" }, "*"); } catch (err) { /* noop */ }
         window.__dshrTracked = function () { return Array.from(trackedRefs.keys()); };
         window.__dshrRemoveChip = function (nm) {
           const name = String(nm || '');
@@ -2228,7 +2223,7 @@ window.__ModuleLoader__.load({
             setTimeout(compactNativeStatsLine, 800);
             applyZoom();
             // Scope is owned by apply()-level listener; ask again in case early posts were dropped.
-            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.1", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
             return;
           }
           if (msg.type === "dshChromeState") {
@@ -4538,7 +4533,7 @@ window.__ModuleLoader__.load({
               try { ok = !!(window.__dshrRemoveChip && window.__dshrRemoveChip(nm)); } catch (err) { ok = false; }
               let watch = [];
               try { watch = (window.__dshrTracked && window.__dshrTracked()) || []; } catch (err) { watch = []; }
-              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.0", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
+              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.1", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
             });
           }
           if (msg.focusComposer) {
@@ -4547,12 +4542,12 @@ window.__ModuleLoader__.load({
           if (Array.isArray(msg.paths)) windowController.update(msg.paths, Array.isArray(msg.rawPaths) ? msg.rawPaths : []);
         }
         window.addEventListener("message", onScopeFromHost);
-        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.1", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
         return function () {
           window.removeEventListener("message", onScopeFromHost);
           windowController?.dispose();
-          railColsObserver?.disconnect();
-          railFrame = null;
+          sidebarStateObserver?.disconnect();
+          sidebarFrame = null;
           try { if (menuPatchObserver) { menuPatchObserver.disconnect(); menuPatchObserver = null; } } catch (err) { /* noop */ }
           fileOpenTeardown();
           pasteGuardTeardown();
@@ -4641,7 +4636,7 @@ window.__ModuleLoader__.load({
                 };
                 conversationApi.__dshrSendWrapped = true;
                 try { window.__dshrSendWrapped = true; } catch (err) { /* noop */ }
-                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.6.0)" }, "*"); } catch (err) { /* noop */ }
+                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.6.1)" }, "*"); } catch (err) { /* noop */ }
                 if (!window.__dshrStatClick) {
                   window.__dshrStatClick = true;
                   document.addEventListener("click", annoWatchContextPopover, true);

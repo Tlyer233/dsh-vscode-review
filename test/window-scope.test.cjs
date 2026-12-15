@@ -53,7 +53,14 @@ function mount(names, { browser = false, phase = 'ready', create, frame = null }
   const noop = () => {}
   const el = { classList: { toggle: noop, add: noop, contains: () => false }, appendChild: noop,
     addEventListener: noop, setAttribute: noop, removeEventListener: noop }
-  const document = { ...el, documentElement: el, body: el, head: el, createElement: () => el,
+  const styles = []
+  const document = { ...el, documentElement: el, body: el, head: el,
+    createElement(tag) {
+      if (tag !== 'style') return el
+      const sheet = { ...el, dataset: {} }
+      styles.push(sheet)
+      return sheet
+    },
     querySelector: selector => selector === '[data-slot="root"] > *' ? frame : null,
     querySelectorAll: () => [], getElementById: () => null }
   const window = { parent, __ModuleLoader__: { load({ factory }) { plugin = factory(() => ({})) } },
@@ -74,7 +81,7 @@ function mount(names, { browser = false, phase = 'ready', create, frame = null }
     receive({ source: from, data: { type: 'dshSetScope', paths: names.map(project), rawPaths: rawNames.map(project) } })
     await turn()
   }
-  return { send, calls, messages, raw, all, ws, ss, uiWorkspace, sessions, workspaces,
+  return { send, calls, messages, raw, all, ws, ss, uiWorkspace, sessions, workspaces, styles,
     visible: () => Array.from(ws.getSnapshot().items, w => w.workspaceId), invalidate, dispose }
 }
 
@@ -176,31 +183,22 @@ test('skip archived, blank and subagent sessions when selecting an existing root
   assert.deepEqual(h.calls, [['open', 'A']])
 })
 
-test('the iframe removes the forced rail width and preserves the live right panel track', t => {
-  const style = {
-    gridTemplateColumns: '0px minmax(0px, 1fr) minmax(0px, 0px)',
-    priority: '',
-    writes: 0,
-    getPropertyPriority() { return this.priority },
-    setProperty(name, value, priority) {
-      assert.equal(name, 'grid-template-columns')
-      this.gridTemplateColumns = value
-      this.priority = priority
-      this.writes++
-    },
-  }
+test('give the chat both left tracks without changing the native drawer or drag calculation', t => {
+  // At 1060px DSH budgets 280px for navigation and 400px for chat.
+  // Its 960px drawer preference can only claim 380px. Zeroing the first
+  // track would instead reserve 660px and leave a 280px empty strip.
+  const columns = '280px minmax(400px, 1fr) minmax(0px, 960px)'
+  const style = { gridTemplateColumns: columns }
   const frame = { style, hasAttribute: () => false }
   const h = mount([], { frame })
   t.after(h.dispose)
-  assert.equal(style.priority, 'important')
-  assert.equal(style.writes, 1)
-  style.gridTemplateColumns = '56px minmax(400px, 1fr) minmax(0px, 364px)'
-  style.priority = ''
+  const sheet = h.styles.find(s => s.id === 'dsh-review-iframe-sidebar')
+  assert.ok(sheet.textContent.includes(':has(+ [data-rightbar-col]) { grid-column: 1 / 3 !important; }'))
+  assert.equal(style.gridTemplateColumns, columns)
+  const resized = '56px minmax(400px, 1fr) minmax(0px, 364px)'
+  style.gridTemplateColumns = resized
   frame.notify()
-  assert.equal(style.gridTemplateColumns, '0px minmax(400px, 1fr) minmax(0px, 364px)')
-  assert.equal(style.priority, 'important')
-  frame.notify()
-  assert.equal(style.writes, 2)
+  assert.equal(style.gridTemplateColumns, resized)
 })
 
 test('standalone DSH keeps its layout, and the obsolete narrow-panel warning is absent', t => {
@@ -209,5 +207,6 @@ test('standalone DSH keeps its layout, and the obsolete narrow-panel warning is 
   t.after(h.dispose)
   assert.equal(frame.style.gridTemplateColumns, '56px 1fr 0px')
   assert.equal(frame.notify, undefined)
+  assert.ok(!h.styles.some(s => s.id === 'dsh-review-iframe-sidebar'))
   assert.doesNotMatch(source, /侧栏太窄|rightbarToastCooldown/)
 })
