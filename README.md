@@ -2,7 +2,7 @@
 
 在 VS Code 辅助侧栏使用 DeepSeek Harness（DSH）。本地窗口连接本机 DSH，Remote-SSH 窗口连接远端 DSH。扩展包已包含 DSH 桥接插件，只需在本机 VS Code 安装一次。
 
-[下载 2.5.0 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.5.0.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
+[下载 2.5.1 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.5.1.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
 
 ## 安装与升级
 
@@ -13,7 +13,7 @@
 也可用命令行安装下载的文件。
 
 ```sh
-code --install-extension ./dsh-review-vscode-2.5.0.vsix
+code --install-extension ./dsh-review-vscode-2.5.1.vsix
 ```
 
 ## 如何切换会话
@@ -65,7 +65,7 @@ code --install-extension ./dsh-review-vscode-2.5.0.vsix
 | 有历史数据但找不到 CLI | 提示恢复原 CLI，避免不同版本误读配置 |
 
 - 自动安装支持 macOS 和 Linux 的 x64、arm64 环境，需要 Bash、curl、tar 和用户级 launchd 或 systemd。首次下载需能访问 npm 和 Node.js 官方站点。Windows 本地可使用手动连接。
-- Remote-SSH 使用本机 OpenSSH 连接同一台主机，需要 SSH 别名支持非交互登录和 Unix 套接字转发。如果空远程窗口无法识别主机，请先打开远程文件夹或手动连接。远程连接失败时不会切换到本机。
+- Remote-SSH 使用本机 OpenSSH 连接同一台主机，需要 SSH 别名支持非交互登录和 Unix 套接字转发。空窗口可以从已有终端识别主机。若提示 **识别远程主机**，选择该主机上的任一目录即可。该目录不会加入工作区，侧栏仍会显示全部会话。远程连接失败时不会切换到本机。
 - 关闭 VS Code 只断开侧栏连接。独立服务在主机保持运行时仍可执行定时任务。休眠或关机会影响执行。Linux 用户服务若要在最后一个登录会话退出后继续运行，需要启用 linger。
 
 ## 数据和权限

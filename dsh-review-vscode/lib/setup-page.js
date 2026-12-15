@@ -10,11 +10,18 @@ const buttons = {
   restart: '重启并启用',
   native: '打开原生 DSH',
   manual: '手动连接',
+  identify: '识别远程主机',
 }
 function screen(s) {
   switch (s.kind) {
     case 'loading':
       return ['', '', []]
+    case 'sshEmpty':
+      return [
+        '在空窗口查看远程会话',
+        '请选择远端的任一目录来识别当前 SSH 主机。目录不会加入窗口，连接后显示该主机的全部工作区。',
+        ['identify', 'retry'],
+      ]
     case 'missing':
       return [
         '工作区未安装 DSH',

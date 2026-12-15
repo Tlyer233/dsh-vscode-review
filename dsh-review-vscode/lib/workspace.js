@@ -5,7 +5,7 @@ const { setupHtml, screen } = require('./setup-page')
 const { connectDshJobs } = require('./dsh-jobs')
 const { setFrameBaseUrl, reloadDshWebview, dshComposerBootId, state } = require('./dsh-browser')
 const legacy = require('./dsh-process')
-const { remoteAuthority } = require('./remote-put')
+const { remoteAuthority, chooseRemoteHost } = require('./remote-put')
 const { startAuthProxy } = require('./dsh-auth-proxy')
 
 function installWorkspace(context, log) {
@@ -99,6 +99,10 @@ function installWorkspace(context, log) {
           })
           result = proxy
         } else open(target.href, '手动 · ' + target.host)
+        return
+      }
+      if (remote() === 'ssh-remote' && !vscode.workspace.workspaceFolders?.length && !remoteAuthority()) {
+        show({ kind: 'sshEmpty' })
         return
       }
       const host = windowHost()
@@ -213,6 +217,10 @@ function installWorkspace(context, log) {
     if (!id) id = await vscode.window.showInputBox({ prompt: '输入要停止的后台任务 ID' })
     if (id) jobs?.kill(id)
   })
+  // A restored terminal may arrive after the extension has activated.
+  context.subscriptions.push(vscode.window.onDidOpenTerminal(() => {
+    if (current?.kind === 'sshEmpty' && remoteAuthority()) void run()
+  }))
   context.subscriptions.push({
     dispose() {
       disposed = true
@@ -231,6 +239,10 @@ function installWorkspace(context, log) {
         return vscode.env.openExternal(vscode.Uri.parse(result.url))
       if (action === 'restart') return control('restart')
       if (action === 'manual') return manual()
+      if (action === 'identify') {
+        if (await chooseRemoteHost()) await run()
+        return
+      }
       if (action === 'install') {
         const ok = await vscode.window.showInformationMessage(
           '在 ' + label() + ' 安装所需组件并启动用户服务？',
