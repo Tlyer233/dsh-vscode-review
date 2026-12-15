@@ -14,33 +14,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const remotePut = require('./remote-put.js')
+const { fileTarget, showCode } = require('./references')
 let electron = null
 try { electron = require('electron') } catch (e) { /* not available in remote extension host */ }
 const { execFile, execFileSync } = require('node:child_process')
 const crypto = require('node:crypto')
 
-/**
- * Open a dsh-chat file reference in the editor (paired with plugin setting
- * openFilesInVscode). Two path sources, per the community interception table:
- * deliverables chips / inline mentions carry the FULL path in `title`
- * (absolute, opens directly); tool-row .fileLink buttons only carry their
- * display text, which dsh renders as a (possibly basename-truncated)
- * session-cwd-relative path with a `:line` or `:line-line` suffix — the log
- * proved labels like "index.js:363" reach us verbatim. Strip the line suffix
- * (we open the file only, no line jump, per user decision), resolve against
- * the session cwd then this window's workspace folders, and — the way the
- * community resolves ambiguous basenames against collected artifacts —
- * fall back to a workspace-wide basename search, preferring the candidate
- * whose path ends with the label (closest full-path match), then shortest.
- * @param {string} raw
- * @param {string} cwd
- * @param {{ keepFocus?: boolean }} [opts] - 0.1.24: default true, open the file
- *   WITHOUT taking focus away from the sidebar webview. Clicking a chip while a
- *   draft is being composed used to focus the editor, so every following
- *   keystroke landed in the file instead of the composer. Alt/Option-click and
- *   deliberate document opens (plan full-text) pass keepFocus:false to get the
- *   old focus-the-editor behaviour.
- */
 /**
  * 0.1.26 last-resort resolver for labels that lost their directory (chip
  * basenames): bounded walk of ~/.dsh (attachments / plans / review settings)
@@ -74,15 +53,21 @@ function fsScanForBase(base, cap) {
   return hits
 }
 
+/**
+ * Open a chip, an absolute Markdown link or a tool's workspace-relative file.
+ * Preserve composer focus on a regular click, focus the editor on Alt-click.
+ * @param {string} raw
+ * @param {string} cwd
+ * @param {{ keepFocus?: boolean, startLine?: number, endLine?: number }} [opts]
+ */
 async function openFileFromDsh(raw, cwd, opts) {
   const keepFocus = (!opts || opts.keepFocus === undefined) ? true : !!opts.keepFocus
   try {
     if (!raw) return
-    let p = raw.trim()
-    // "index.js:363" / "a/b.ts:12-20" → path + ignored line hint.
-    const m = p.match(/^(.+?)[:#](\d+)(?:-\d+)?$/)
-    if (m && m[1]) p = m[1]
+    const target = fileTarget(raw, opts)
+    let p = target.path
     const authority = remotePut.remoteAuthority()
+    if (vscode.env.remoteName && !authority) throw Error('无法确定远程主机')
     if (authority) {
       // Never interpret a remote path as a local one, even when both exist.
       const folders = vscode.workspace.workspaceFolders || []
@@ -90,15 +75,19 @@ async function openFileFromDsh(raw, cwd, opts) {
         if (!state.hostHome) throw Error('未识别远程用户目录')
         p = path.posix.join(state.hostHome, p.slice(1))
       }
-      const roots = [cwd, ...folders.map(f => f.uri.path)].filter(r => r && path.posix.isAbsolute(r))
+      const roots = path.posix.isAbsolute(p) ? ['/'] :
+        [cwd, ...folders.map(f => f.uri.path)].filter(r => r && path.posix.isAbsolute(r))
       for (const root of roots) {
         const uri = vscode.Uri.from({ scheme:'vscode-remote', authority, path:path.posix.resolve(root,p) })
         try { await vscode.workspace.fs.stat(uri) } catch { continue }
+        if (target.startLine) return await showCode(vscode, uri, target, keepFocus)
         await vscode.commands.executeCommand('vscode.open', uri, {preview:false,preserveFocus:keepFocus})
         return
       }
+      if (path.posix.isAbsolute(p)) throw Error('找不到远程文件')
       const matches = await vscode.workspace.findFiles('**/' + path.posix.basename(p), '**/node_modules/**', 2)
       if (matches.length !== 1) throw Error('找不到唯一匹配的远程文件')
+      if (target.startLine) return await showCode(vscode, matches[0], target, keepFocus)
       await vscode.commands.executeCommand('vscode.open', matches[0], {preview:false,preserveFocus:keepFocus})
       return
     }
@@ -165,6 +154,7 @@ async function openFileFromDsh(raw, cwd, opts) {
       return
     }
     const uri = vscode.Uri.file(p)
+    if (target.startLine) return await showCode(vscode, uri, target, keepFocus)
     let doc = null
     try {
       doc = await vscode.workspace.openTextDocument(uri)
@@ -1258,7 +1248,7 @@ function setupDshBrowser(context, connection) {
           return
         }
         if (msg.type === 'dshOpenFile') {
-          void openFileFromDsh(String(msg.path || ''), String(msg.cwd || ''), { keepFocus: msg.keepFocus !== false })
+          void openFileFromDsh(String(msg.path || ''), String(msg.cwd || ''), { keepFocus: msg.keepFocus !== false, startLine: msg.startLine, endLine: msg.endLine })
           return
         }
         if (msg.type === 'dshOpenPlan') {
@@ -1479,6 +1469,7 @@ module.exports = {
   setLog,
   setFrameBaseUrl,
   setupDshBrowser,
+  openFileFromDsh,
   sendRefsToDsh,
   sendAnnoDock,
   reloadDshWebview,

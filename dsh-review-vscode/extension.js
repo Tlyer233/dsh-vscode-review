@@ -13,6 +13,7 @@ const { AnnoDriver } = require('./lib/anno-cdp.js')
 const annoHeap = require('./lib/anno-heap.js')
 const { installWorkspace } = require('./lib/workspace')
 const wbPaths = require('./lib/workbench.js')
+const { editorReference } = require('./lib/references')
 
 /**
  * Read <dshHome>/review/settings.json (falls back to legacy shadow/settings.json).
@@ -207,7 +208,7 @@ function activate(context) {
       let isDir = false
       try { isDir = (await vscode.workspace.fs.stat(u)).type === vscode.FileType.Directory }
       catch (e) { try { isDir = fsx.statSync(u.fsPath).isDirectory() } catch (e2) { /* keep as file */ } }
-      refs.push({ kind: isDir ? 'folder' : 'file', path: u.fsPath })
+      refs.push({ kind: isDir ? 'folder' : 'file', path: u.scheme === 'vscode-remote' ? u.path : u.fsPath })
     }
     log.appendLine('[sendFileToDsh] n=' + refs.length + ' first=' + refs[0].path)
     const ok = await sendRefsToDsh(refs, refs.map((r) => r.path).join('\n'))
@@ -225,52 +226,10 @@ async function sendEditorSelectionToDsh(log) {
     vscode.window.showWarningMessage('dsh: select some text in the editor first')
     return
   }
-  const fsPath = editor.document.uri.fsPath
-  // A notebook cell is its OWN text document (scheme vscode-notebook-cell,
-  // URI = notebookUri#<handle>), so selection lines are already in-cell.
-  // TextDocument.notebook is NOT populated by the extension host (API gap),
-  // so resolve the cell via the active notebook editor and match by the
-  // exact cell document URI.
-  const nbEditor = vscode.window.activeNotebookEditor
-  const nb = nbEditor ? nbEditor.notebook : undefined
-  const startLine = editor.selection.start.line + 1
-  const endLine = editor.selection.end.line + 1
-  let notebook = false
-  let cellStart = 0
-  if (nb) {
-    const docUri = editor.document.uri.toString()
-    const cell = nb.getCells().find((c) => c.document.uri.toString() === docUri)
-    if (cell) {
-      notebook = true
-      cellStart = cell.index + 1
-    }
-  }
-  const lineRange = startLine === endLine ? 'L' + startLine : 'L' + startLine + '~L' + endLine
-  const range = notebook ? 'C' + cellStart + ' ' + lineRange : lineRange
-  const label = path.basename(fsPath) + ' ' + range
-  const start = new vscode.Position(editor.selection.start.line, 0)
-  const end = editor.document.lineAt(editor.selection.end.line).range.end
-  const content = editor.document.getText(new vscode.Range(start, end))
-  // Extension owns the send mode (dsh client-side settings mirror is not
-  // reliable for plugin namespaces): pointer = backticked `path L1~L2`.
-  const sendMode = String(vscode.workspace.getConfiguration('dshReview').get('snippetSend') || 'pointer')
-  const pointer = '`' + fsPath.replace(/`/g, '') + ' ' + range + '`'
-  const ref = {
-    kind: 'selection',
-    path: fsPath,
-    notebook,
-    cellStart,
-    cellEnd: cellStart,
-    startLine,
-    endLine,
-    content,
-    label,
-    sendMode,
-    clipboardText: pointer,
-    modelText: pointer,
-  }
-  log.appendLine('sendSelection: notebook=' + notebook + ' docUri=' + editor.document.uri.toString() + ' cells=' + (nb ? nb.cellCount : 0) + ' range=' + range + ' path=' + fsPath)
-  const sent = await sendRefsToDsh([ref], pointer)
+  const mode = vscode.workspace.getConfiguration('dshReview').get('snippetSend', 'pointer')
+  const ref = editorReference(vscode, editor, vscode.window.activeNotebookEditor, mode)
+  log.appendLine('sendSelection: lines=' + ref.startLine + '-' + ref.endLine + ' mode=' + ref.sendMode)
+  const sent = await sendRefsToDsh([ref], ref.path)
   if (!sent) log.appendLine('sendSelection: postMessage failed')
 }
 

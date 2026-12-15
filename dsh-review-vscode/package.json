@@ -2,7 +2,7 @@
   "name": "dsh-review-vscode",
   "displayName": "DSH Review",
   "description": "Use DeepSeek Harness in the VS Code sidebar with workspace-aware Remote-SSH, code references and background job terminals.",
-  "version": "2.5.5",
+  "version": "2.6.0",
   "publisher": "dsn",
   "engines": {
     "vscode": "^1.106.0"
@@ -109,7 +109,7 @@
             "fence"
           ],
           "default": "pointer",
-          "markdownDescription": "代码选区 chip 发送模式: pointer = 发送 路径+行号 指针(反引号包裹); fence = 发送整段围栏代码。"
+          "markdownDescription": "代码选区在输入框显示为文件名和行号。选择 pointer 发送 Markdown 行号链接，选择 fence 同时附上插入时的整行代码。"
         },
         "dshReview.dshCommand": {
           "type": "string",
@@ -344,7 +344,7 @@
   "scripts": {
     "vscode:prepublish": "node ../scripts/pack-bridge.cjs",
     "test": "node --test ../test/*.test.cjs",
-    "package": "vsce package --out ../dist/dsh-review-vscode-2.5.5.vsix"
+    "package": "vsce package --out ../dist/dsh-review-vscode-2.6.0.vsix"
   },
   "license": "MIT",
   "icon": "media/dsh.png",

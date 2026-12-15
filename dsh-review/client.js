@@ -15,8 +15,6 @@ window.__ModuleLoader__.load({
     let refSourceRegistered = false;
     let bridgeActive = false;
     let clipboardBridged = false;
-    const refRegistry = new Map();
-    let refSeq = 0;
 
     // Annotation dock (0.2.3): chip row ABOVE the composer input, mirroring the
     // Copilot attachment strip (dsh-annotate mechanism: native slot
@@ -873,6 +871,64 @@ window.__ModuleLoader__.load({
       return "C" + a + "~C" + b;
     }
 
+    function codeLabel(path, first, last) {
+      return path.split("/").pop() + ":" + first + (last === first ? "" : "–" + last);
+    }
+
+    function codeTitle(target) {
+      return target.path + ":" + target.startLine +
+        (target.endLine === target.startLine ? "" : "–" + target.endLine);
+    }
+
+    function codeLink(path, first, last) {
+      const label = codeLabel(path, first, last).replace(/[\\[\]]/g, "\\$&");
+      const dest = path.replace(/[%?#<>&\\\x00-\x1f]/g, encodeURIComponent);
+      return "[" + label + "](<" + dest + "#L" + first + (first === last ? "" : "-L" + last) + ">)";
+    }
+
+    // Claim only absolute file links whose label agrees with the target.
+    function findCodeLink(text, from = 0) {
+      const links = /\[((?:\\[\\[\]]|[^\\[\]\r\n])+)\]\(<((?:\/|[a-zA-Z]:\/)[^#<>\r\n]+)#L(\d+)(?:-L(\d+))?>\)/g;
+      links.lastIndex = from;
+      let m;
+      while ((m = links.exec(text))) {
+        const startLine = Number(m[3]), endLine = Number(m[4] || m[3]);
+        if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) || startLine < 1 || endLine < startLine) continue;
+        let path;
+        try { path = decodeURIComponent(m[2]); } catch { continue; }
+        if (/[\x00-\x1f]/.test(path) || path.endsWith("/")) continue;
+        const label = codeLabel(path, startLine, endLine);
+        if (m[1].replace(/\\([\\[\]])/g, "$1") !== label) continue;
+        return { start: m.index, end: links.lastIndex, data: { path, startLine, endLine, label } };
+      }
+    }
+
+    // User messages use DSH's UserText registry, independently of assistant
+    // Markdown. Leave code and terminal snapshots inside fences alone.
+    const CODE_RULE = "dsh-review-code";
+    const codeLinkRule = {
+      id: CODE_RULE,
+      order: 25,
+      match(text, from) {
+        let candidate = findCodeLink(text, from);
+        if (!candidate) return;
+        const fences = /^ {0,3}(\x60{3,}|~{3,})[^\n]*$/gm;
+        let fence, m;
+        while ((m = fences.exec(text))) {
+          if (!fence && m.index > candidate.start) break;
+          if (!fence) fence = m[1];
+          else if (m[1].startsWith(fence) && m[0].trim() === m[1]) {
+            fence = undefined;
+            if (candidate.start < fences.lastIndex) {
+              candidate = findCodeLink(text, fences.lastIndex);
+              if (!candidate) return;
+            }
+          }
+        }
+        if (!fence) return { id: CODE_RULE, ...candidate };
+      },
+    };
+
     /**
      * @param {string} content
      * @returns {string}
@@ -880,7 +936,11 @@ window.__ModuleLoader__.load({
      */
     function fenceSnippet(content) {
       const body = String(content || "").replace(/\n$/, "");
-      return "\n```\n" + body + "\n```";
+      // A reference can be followed immediately by another chip. End the
+      // closing fence on its own line and allow pasted Markdown in the body.
+      const longest = (body.match(/\x60{3,}/g) || []).reduce((n, run) => Math.max(n, run.length), 2);
+      const fence = "\x60".repeat(longest + 1);
+      return "\n" + fence + "\n" + body + "\n" + fence + "\n";
     }
 
     /**
@@ -916,35 +976,17 @@ window.__ModuleLoader__.load({
         });
       }
       if (kind === "selection") {
-        // Notebook selections prepend the cell span: "C3 L1~L5" / "C2~C4".
-        const range = (function () {
-          const cellPart = notebookCellRange(src);
-          const linePart = snippetRangeLabel(src);
-          return cellPart ? (linePart ? cellPart + " " + linePart : cellPart) : linePart;
-        })();
-        const plainPointer = filePath + (range ? " " + range : "");
-        // User-confirmed format: the WHOLE pointer backticked as one unit.
-        const allQuoted = "`" + filePath.replace(/`/g, "") + (range ? " " + range : "") + "`";
-        const label = plainPointer;
-        const content = typeof src.content === "string" ? src.content : "";
-        // Explicit mode from the VS Code extension wins; plugin settings
-        // decide only for flows without one (drag-drop).
-        const mode = src.sendMode === "fence" || src.sendMode === "pointer"
-          ? src.sendMode
-          : s.snippetSend;
-        if (mode === "fence" && content) {
-          return Object.assign({}, src, {
-            label: label,
-            clipboardText: allQuoted,
-            modelText: fenceSnippet(content),
-          });
-        }
-        return Object.assign({}, src, {
-          label: label,
-          clipboardText: allQuoted,
-          modelText: allQuoted,
-          textFallback: allQuoted,
-        });
+        const path = /^[a-z]:[\\/]/i.test(filePath) ? filePath.replace(/\\/g, "/") : filePath;
+        const first = src.startLine, last = src.endLine ?? first;
+        const lines = !src.notebook && /^(?:\/|[a-z]:\/)/i.test(path) && Number.isSafeInteger(first) &&
+          first > 0 && Number.isSafeInteger(last) && last >= first && !/[\x00-\x1f]/.test(path);
+        // Notebook lines refer to a cell, not the JSON document on disk.
+        const range = [notebookCellRange(src), snippetRangeLabel(src)].filter(Boolean).join(" ");
+        const label = lines ? codeLabel(path, first, last) : [path.split("/").pop(), range].filter(Boolean).join(" ");
+        const pointer = lines ? codeLink(path, first, last) : quoteFilePath([filePath, range].filter(Boolean).join(" "));
+        const mode = src.sendMode || s.snippetSend;
+        const modelText = mode === "fence" && src.content ? pointer + fenceSnippet(src.content) : pointer;
+        return { ...src, label, clipboardText: pointer, modelText, textFallback: modelText, code: lines };
       }
       if (kind === "element") {
         // Browser element annotation (Comment on Elements → dsh): chip = the
@@ -977,7 +1019,7 @@ window.__ModuleLoader__.load({
      */
     function fileMention(path) {
       const p = String(path || "");
-      return p.indexOf(" ") >= 0 ? '@"' + p + '"' : "@" + p;
+      return /\s|[.,;:!?，。；：！？]$/u.test(p) ? '@"' + p + '"' : "@" + p;
     }
 
     function mintRefs(refs) {
@@ -986,7 +1028,7 @@ window.__ModuleLoader__.load({
         // openable in the right sidebar, native serialize/persistence.
         if (r.kind === "file" || r.kind === "folder") {
           const mention = fileMention(r.path);
-          const label = String(r.label || String(r.path || "").split("/").pop() || r.path);
+          const label = String(r.label || String(r.path || "").split(/[\\/]/).pop() || r.path);
           return {
             source: "reference",
             ref: mention,
@@ -995,25 +1037,33 @@ window.__ModuleLoader__.load({
             clipboardText: mention,
           };
         }
-        refSeq += 1;
-        const id = "vs" + refSeq;
-        const modelText = typeof r.modelText === "string" ? r.modelText
-          : (typeof r.path === "string" ? quoteFilePath(r.path) : String(r.label || ""));
-        const clipboardText = typeof r.clipboardText === "string" ? r.clipboardText : modelText;
-        refRegistry.set(id, { modelText, label: String(r.label || clipboardText) });
+        // DSH persists ref and clipboardText. A draft must serialize after a
+        // reload, independently of the lifetime of this JavaScript module.
+        const text = String(r.modelText ?? r.clipboardText ?? r.label ?? "");
         return {
           source: REF_SOURCE,
-          ref: id,
-          label: String(r.label || clipboardText),
-          clipboardText: clipboardText,
+          ref: (r.code ? "lines:" : "text:") + text,
+          label: String(r.label || r.clipboardText || text),
+          ...(r.code ? { appearance: "file" } : {}),
+          clipboardText: String(r.clipboardText ?? text),
         };
       });
     }
 
-    function serializeRef(ref, signal) {
-      const item = refRegistry.get(String(ref));
-      if (!item) return Promise.reject(new Error("vscode-ref: unknown ref " + String(ref)));
-      return Promise.resolve(item.modelText);
+    function referenceText(ref) {
+      if (ref.startsWith("lines:")) return ref.slice(6);
+      if (ref.startsWith("text:")) return ref.slice(5);
+      throw new Error("旧版本引用已失效，请重新插入");
+    }
+
+    function codeTarget(ref) {
+      if (!ref.startsWith("lines:")) return;
+      const hit = findCodeLink(ref.slice(6));
+      if (hit?.start === 0) return hit.data;
+    }
+
+    async function serializeRef(ref) {
+      return referenceText(ref);
     }
 
     // Native chips share one dsh CSS class; color them per kind by minting a
@@ -1110,6 +1160,18 @@ window.__ModuleLoader__.load({
         try {
           const snap = inputStateRef.current || {};
           const occurrences = Array.isArray(snap.occurrences) ? snap.occurrences : [];
+          // rc.2 exposes the source on each chip, in draft order. Resolve
+          // paths from occurrences, never from a truncated visible name.
+          const nodes = document.querySelectorAll('[data-composer-chip="vscode-ref"],[data-composer-chip="reference"]');
+          let index = 0;
+          for (const o of occurrences) {
+            if (o.source !== REF_SOURCE && o.source !== "reference") continue;
+            const label = nodes[index++]?.querySelector("[title]");
+            if (!label) continue;
+            const target = o.source === REF_SOURCE && codeTarget(o.ref);
+            if (target) label.title = codeTitle(target);
+            else if (o.source === "reference" && o.appearance === "file") label.title = o.ref;
+          }
           const titleByOccurrence = {};
           for (let i = 0; i < occurrences.length; i++) {
             const o = occurrences[i];
@@ -1598,7 +1660,7 @@ window.__ModuleLoader__.load({
         function postState(extra) {
           // 0.1.82: only the scope-request message has ever reached the extension, so all
           // client-side events (tracked / dropped / request-received / removed) ride on it.
-          const msg = { type: "dshScopeRequest", build: "2.5.5", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
+          const msg = { type: "dshScopeRequest", build: "2.6.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
           try { Object.assign(msg, extra || {}); } catch (err) { /* noop */ }
           try { window.parent.postMessage(msg, "*"); } catch (err) { /* noop */ }
         }
@@ -1958,7 +2020,7 @@ window.__ModuleLoader__.load({
           }
           return false;
         }
-        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.5.5" }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.6.0" }, "*"); } catch (err) { /* noop */ }
         window.__dshrTracked = function () { return Array.from(trackedRefs.keys()); };
         window.__dshrRemoveChip = function (nm) {
           const name = String(nm || '');
@@ -1996,25 +2058,24 @@ window.__ModuleLoader__.load({
             if (!shell) throw new Error("conversation.input.shell unavailable");
             const references = mintRefs(list);
 
-            // Current dsh: one reference chip per call. The insertion replaces the
-            // span at the live caret and appends a separating space; every later
-            // chip is chained right after the previous one so the block stays in
-            // order even when the caret cannot be re-read.
-            if (typeof shell.insertReference === "function") {
+            // The native batch API inserts a leading separator when needed.
+            // Without it an @file immediately after prose is plain text on send.
+            if (typeof shell.addReferences === "function" || typeof shell.insertReference === "function") {
               const byRef = {};
               let span = referenceSpan(shell);
-              for (let i = 0; i < references.length; i++) {
-                const at = span.start;
-                if (!shell.insertReference(references[i], span)) {
-                  const p = shell.projection || {};
-                  throw new Error("insertReference rejected ref " + references[i].ref
-                    + " span=" + JSON.stringify(span)
-                    + " detect=" + JSON.stringify(String(p.detectText || "").slice(0, 60)));
+              if (typeof shell.addReferences === "function" && (span.start === span.end || !shell.insertReference)) {
+                if (!shell.addReferences(references)) throw new Error("addReferences rejected insertion");
+                span = spanAfterInsert(shell, span.start);
+              } else {
+                for (const reference of references) {
+                  const at = span.start;
+                  if (!shell.insertReference(reference, span)) throw new Error("insertReference rejected insertion");
+                  span = spanAfterInsert(shell, at);
                 }
-                const occ = findRefOccurrence(shell, references[i].ref);
-                if (!occ) throw new Error("insertReference left no occurrence for " + references[i].ref);
-                byRef[references[i].ref] = occ.occurrenceId;
-                span = spanAfterInsert(shell, at);
+              }
+              for (const reference of references) {
+                const occ = findRefOccurrence(shell, reference.ref);
+                if (occ) byRef[reference.ref] = occ.occurrenceId;
               }
               tagChipKinds(shell, references, list);
               injectChipStyles(references.map(function (r, i) {
@@ -2167,7 +2228,7 @@ window.__ModuleLoader__.load({
             setTimeout(compactNativeStatsLine, 800);
             applyZoom();
             // Scope is owned by apply()-level listener; ask again in case early posts were dropped.
-            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.5", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
             return;
           }
           if (msg.type === "dshChromeState") {
@@ -3162,7 +3223,7 @@ window.__ModuleLoader__.load({
             open ? h("div", { className: "dshr-body" },
               h("div", { className: "dshr-stack" },
                 h("div", { className: "dshr-field" },
-                  h("label", { htmlFor: "dshr-file-send" }, "拖入文件时发给模型"),
+                  h("label", { htmlFor: "dshr-file-send" }, "文件引用的纯文本备用格式"),
                   h("select", {
                     id: "dshr-file-send",
                     className: "dshr-select",
@@ -3176,10 +3237,10 @@ window.__ModuleLoader__.load({
                     h("option", { value: "path" }, "`file_path`（反引号包路径）"),
                     h("option", { value: "prefixed" }, "文件: `file_path`"),
                   ),
-                  h("p", { className: "dshr-hint" }, "路径带反引号，避免 / 被当成 skill。输入框仍是文件名 chip。"),
+                  h("p", { className: "dshr-hint" }, "通常使用原生文件标签。仅在输入框无法插入标签时，才使用这个格式。"),
                 ),
                 h("div", { className: "dshr-field" },
-                  h("label", { htmlFor: "dshr-snippet-send" }, "拖入代码段时发给模型"),
+                  h("label", { htmlFor: "dshr-snippet-send" }, "代码选区的默认发送格式"),
                   h("select", {
                     id: "dshr-snippet-send",
                     className: "dshr-select",
@@ -3190,10 +3251,10 @@ window.__ModuleLoader__.load({
                       setFailed(false);
                     },
                   },
-                    h("option", { value: "fence" }, "整段正文（围栏，无语言）"),
-                    h("option", { value: "pointer" }, "`file_path` L1~L2"),
+                    h("option", { value: "fence" }, "行号链接和代码原文"),
+                    h("option", { value: "pointer" }, "仅行号链接"),
                   ),
-                  h("p", { className: "dshr-hint" }, "整段：插入时快照正文；chip 仍显示「文件名 L1~L2」。指针模式路径同样带反引号。"),
+                  h("p", { className: "dshr-hint" }, "VS Code 快捷键优先使用 dshReview.snippetSend。原文取自插入时的选中行。"),
                 ),
               ),
               h("div", { className: "dshr-field" },
@@ -3427,6 +3488,49 @@ window.__ModuleLoader__.load({
       installIframeSidebarPeek();
       installReviewSettingsCard(ctx);
       const { uiWorkspace, workspaces, sessions } = ctx;
+
+      function openCode(target, sessionId, keepFocus = true) {
+        if (vscodeIframeHint() && getReviewSettings().openFilesInVscode) {
+          postScopeMessage("dshOpenFile", {
+            path: target.path, startLine: target.startLine, endLine: target.endLine, keepFocus,
+          });
+          return true;
+        }
+        // DSH's preview takes a session file address plus a one-based line.
+        const sidebar = ctx.get?.("sidebarRight");
+        if (!sessionId || !sidebar?.openResource) return false;
+        const path = target.path.split("/").map(part => encodeURIComponent(part).replace(/%3A/gi, ":")).join("/");
+        sidebar.openResource("dsh-resource://file/session/" + encodeURIComponent(sessionId) + "/" + path,
+          { params: { line: target.startLine } });
+        return true;
+      }
+
+      function SentCodeLink({ node, interactive, sessionId }) {
+        const target = node.data;
+        const title = codeTitle(target);
+        if (!interactive) return h("span", { title }, target.label);
+        return h("button", {
+          type: "button", title, "data-dshr-code-link": "",
+          style: {
+            display: "inline", border: 0, padding: 0, margin: 0, background: "none",
+            font: "inherit", fontWeight: 500, color: "var(--dsw-alias-state-business-primary, currentColor)",
+            maxWidth: "100%", textAlign: "inherit", whiteSpace: "inherit", cursor: "pointer",
+            textDecoration: "underline", textUnderlineOffset: "0.16em", overflowWrap: "anywhere",
+          },
+          onClick(event) {
+            event.stopPropagation();
+            openCode(target, sessionId, !event.altKey);
+          },
+        }, target.label);
+      }
+
+      if (ctx.uiConversation?.userText?.register && ctx.slots?.inject) {
+        ctx.effect(() => ctx.uiConversation.userText.register(codeLinkRule), "dsh-review: sent code links");
+        ctx.slots.inject("conversation.user.text.node", () => ctx.slots.register({
+          name: "conversation.user.text.node", key: CODE_RULE, priority: 100,
+        }, SentCodeLink));
+      }
+
       let scope = windowScope();
       function currentSessionOf(snapshot) {
         return uiWorkspace?.mainReference?.sessionId || snapshot.current ||
@@ -4199,6 +4303,10 @@ window.__ModuleLoader__.load({
       function fileOpenTargetPath(btn) {
         const title = btn.getAttribute && btn.getAttribute("title");
         if (typeof title === "string" && title.charAt(0) === "/") return title;
+        if (title?.startsWith("@") && btn.closest?.('[data-ref-chip="file"],[data-composer-chip="reference"]')) {
+          const path = title.slice(1).replace(/^"|"$/g, "");
+          if (/^(?:\/|[a-z]:[\\/])/i.test(path)) return path;
+        }
         if (btn.classList) {
           for (let j = 0; j < btn.classList.length; j++) {
             // CSS-module token for the tool-row link appears in BOTH naming
@@ -4263,6 +4371,9 @@ window.__ModuleLoader__.load({
           try {
             if (!(inVscodeIframe() || bridgeActive || vscodeIframeHint())) return;
             if (!reviewSettingsReady() || !getReviewSettings().openFilesInVscode) return;
+            // Our range chips have their own typed handler. The generic
+            // filename detector would throw away the start/end lines.
+            if (e.target?.closest?.('[data-dshr-code-link], [data-composer-chip="vscode-ref"]')) return;
             // 0.1.67: plan cards → write the plan markdown to a real file and
             // open it in the VS Code editor (dsh's own right-sidebar preview is
             // unreadable in a narrow aux bar).
@@ -4346,7 +4457,12 @@ window.__ModuleLoader__.load({
             // Alt/Option-click = pre-0.1.24 behaviour (open AND focus the file).
             // A plain click keeps focus in the composer so typing continues in
             // the draft; the file opens in the background.
-            postScopeMessage("dshOpenFile", { path: raw, cwd: currentSessionCwd(), keepFocus: !e.altKey });
+            // Markdown file buttons put only the path in title. Recover a
+            // range from the matching visible filename when one is present.
+            const hint = btn?.textContent?.trim().match(/^(.+):(\d+)(?:[–-](\d+))?$/);
+            const range = hint && hint[1] === raw.split(/[\\/]/).pop()
+              ? { startLine: Number(hint[2]), endLine: Number(hint[3] || hint[2]) } : {};
+            postScopeMessage("dshOpenFile", { path: raw, cwd: currentSessionCwd(), keepFocus: !e.altKey, ...range });
           } catch (err) { /* noop */ }
         };
         try { document.addEventListener("click", fileOpenListener, true); } catch (err) { fileOpenListener = null; }
@@ -4422,7 +4538,7 @@ window.__ModuleLoader__.load({
               try { ok = !!(window.__dshrRemoveChip && window.__dshrRemoveChip(nm)); } catch (err) { ok = false; }
               let watch = [];
               try { watch = (window.__dshrTracked && window.__dshrTracked()) || []; } catch (err) { watch = []; }
-              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.5", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
+              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.0", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
             });
           }
           if (msg.focusComposer) {
@@ -4431,7 +4547,7 @@ window.__ModuleLoader__.load({
           if (Array.isArray(msg.paths)) windowController.update(msg.paths, Array.isArray(msg.rawPaths) ? msg.rawPaths : []);
         }
         window.addEventListener("message", onScopeFromHost);
-        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.5", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
         return function () {
           window.removeEventListener("message", onScopeFromHost);
           windowController?.dispose();
@@ -4525,7 +4641,7 @@ window.__ModuleLoader__.load({
                 };
                 conversationApi.__dshrSendWrapped = true;
                 try { window.__dshrSendWrapped = true; } catch (err) { /* noop */ }
-                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.5.5)" }, "*"); } catch (err) { /* noop */ }
+                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.6.0)" }, "*"); } catch (err) { /* noop */ }
                 if (!window.__dshrStatClick) {
                   window.__dshrStatClick = true;
                   document.addEventListener("click", annoWatchContextPopover, true);
@@ -4549,7 +4665,14 @@ window.__ModuleLoader__.load({
                 name: REF_SOURCE,
                 order: 1000,
                 candidates: async function () { return []; },
-                codec: { serialize: serializeRef },
+                codec: {
+                  clipboardText: ref => codeTarget(ref) ? referenceText(ref).split("\n")[0] : referenceText(ref),
+                  serialize: serializeRef,
+                },
+                openReference(session, { ref }) {
+                  const target = codeTarget(ref);
+                  return !!target && openCode(target, session.sessionId);
+                },
               });
               refSourceRegistered = true;
             } else {
