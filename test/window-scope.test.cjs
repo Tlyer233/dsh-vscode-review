@@ -11,7 +11,7 @@ const project = name => '/project/' + name
 
 // Run the shipped DSH client with in-memory controller snapshots. All scope
 // changes enter through the iframe message listener, including initial load.
-function mount(names, { browser = false, phase = 'ready', create, frame = null } = {}) {
+function mount(names, { browser = false, phase = 'ready', create, frame = null, sidebarRight } = {}) {
   const raw = { phase, items: [], archivedSessionIds: [], pinnedSessionIds: [] }
   const all = { phase, ids: [], byId: {} }
   const calls = [], messages = [], listeners = new Set()
@@ -49,7 +49,7 @@ function mount(names, { browser = false, phase = 'ready', create, frame = null }
     async search() { return { ok: true, value: { items: all.ids.map(sessionId => ({ sessionId })) } } },
   }
   const parent = { postMessage: msg => messages.push(msg) }
-  let receive, plugin, dispose
+  let receive, plugin, dispose, removeRouter, click
   const noop = () => {}
   const el = { classList: { toggle: noop, add: noop, contains: () => false }, appendChild: noop,
     addEventListener: noop, setAttribute: noop, removeEventListener: noop }
@@ -64,24 +64,27 @@ function mount(names, { browser = false, phase = 'ready', create, frame = null }
     querySelector: selector => selector === '[data-slot="root"] > *' ? frame : null,
     querySelectorAll: () => [], getElementById: () => null }
   const window = { parent, __ModuleLoader__: { load({ factory }) { plugin = factory(() => ({})) } },
-    addEventListener(name, fn) { if (name === 'message') receive = fn }, removeEventListener: noop }
+    addEventListener(name, fn) { if (name === 'message') receive = fn; if (name === 'click') click = fn }, removeEventListener: noop }
   if (browser) window.parent = window
   const store = { getItem: () => null, setItem: noop }
   vm.runInNewContext(source, {
     window, document, console: { log: noop, warn: noop }, sessionStorage: store, localStorage: store,
-    location: { search: '?_dshVscode=test' }, queueMicrotask, setTimeout, clearTimeout, URLSearchParams,
+    URL, location: { search: '?_dshVscode=test', origin: 'http://test' }, queueMicrotask, setTimeout, clearTimeout, URLSearchParams,
     MutationObserver: class {
       constructor(fn) { this.fn = fn }
       observe(target) { if (target && target === frame) target.notify = this.fn }
       disconnect() {}
     },
   })
-  plugin.apply({ uiWorkspace, sessions, workspaces, inject: noop, effect(fn) { dispose = fn() } })
+  function inject(keys, bind) {
+    if (keys.includes('sidebarRight') && sidebarRight) bind({ sidebarRight, effect(fn) { removeRouter = fn() } })
+  }
+  plugin.apply({ uiWorkspace, sessions, workspaces, inject, effect(fn) { dispose = fn() } })
   async function send(names, rawNames = names, from = parent) {
     receive({ source: from, data: { type: 'dshSetScope', paths: names.map(project), rawPaths: rawNames.map(project) } })
     await turn()
   }
-  return { send, calls, messages, raw, all, ws, ss, uiWorkspace, sessions, workspaces, styles,
+  return { send, calls, messages, raw, all, ws, ss, uiWorkspace, sessions, workspaces, styles, window, click, removeRouter,
     visible: () => Array.from(ws.getSnapshot().items, w => w.workspaceId), invalidate, dispose }
 }
 
@@ -220,4 +223,59 @@ test('a narrow Webview gets a full-width drawer with the native close action', t
   assert.match(css, /\[data-side="rightbar"\].*display: none/)
   assert.doesNotMatch(css, /\[data-sidebar-right-toggle\].*display: none/)
   assert.ok(css.includes('[data-sidebar-right-open]:not([hidden] *)'))
+})
+
+test('file navigation hooks cover chat and file tree, then release the original DSH methods', t => {
+  const native = []
+  const proto = { openResource(...args) { native.push(args) }, openResourceIn(...args) { native.push(args) } }
+  const sidebarRight = Object.create(proto)
+  const h = mount(['A'], { sidebarRight })
+  t.after(h.dispose)
+  h.all.byId.A.projectionValues = { workingDirectory: '/project/A/sub' }
+  h.window.event = { altKey: true, target: { closest: () => ({ textContent: 'foo #1.js:2–4' }) } }
+  sidebarRight.openResource('dsh-resource://file/session/A/foo%20%231.js', { params: { line: 2 } })
+  assert.deepEqual({ ...h.messages.at(-1) }, { type: 'dshOpenFile', path: 'foo #1.js', cwd: '/project/A/sub',
+    startLine: 2, endLine: 4, literal: false, keepFocus: false })
+  h.window.event = undefined
+  for (const [address, path] of [
+    ['session/A//home/xi/p%2520.png', '/home/xi/p%20.png'],
+    ['absolute/Volumes/img.jpg', '/Volumes/img.jpg'],
+    ['absolute/C:/folder/pic.png', 'C:/folder/pic.png'],
+    ['absolute//server/share/a.png', '//server/share/a.png'],
+  ]) {
+    sidebarRight.openResourceIn('A', 'dsh-resource://file/' + address)
+    assert.equal(h.messages.at(-1).path, path)
+    assert.equal(h.messages.at(-1).keepFocus, true)
+  }
+  assert.equal(native.length, 0)
+  sidebarRight.openResource('dsh-resource://plan/session/A')
+  assert.equal(native.length, 1)
+  h.removeRouter()
+  assert.equal(Object.hasOwn(sidebarRight, 'openResource'), false)
+  assert.equal(sidebarRight.openResourceIn, proto.openResourceIn)
+  const browser = mount([], { browser: true, sidebarRight })
+  t.after(browser.dispose)
+  assert.equal(sidebarRight.openResource, proto.openResource)
+})
+
+test('clicks route local thumbnails, change rows and file chips without hijacking unrelated buttons or links', t => {
+  const h = mount([])
+  t.after(h.dispose)
+  const button = { getAttribute() {}, querySelector() {}, matches() { return false }, closest() {} }
+  const click = (btn, chip) => {
+    let stopped = false
+    const target = { closest(selector) {
+      if (selector.startsWith('button,')) return btn
+      if (selector.startsWith('[data-ref-chip=')) return chip
+    } }
+    h.click({ target, preventDefault() {}, stopImmediatePropagation() { stopped = true } })
+    return stopped
+  }
+  assert.equal(click({ ...button, textContent: 'project.js', title: '/other' }), false)
+  assert.equal(click({ ...button, getAttribute: () => 'https://example.org/test.png' }), false)
+  assert.equal(click(button, { title: '@"C:\\demo path\\img.png"' }), true)
+  assert.equal(h.messages.at(-1).path, 'C:\\demo path\\img.png')
+  const src = 'http://test/api/file?path=%2Fhome%2Fxi%2Fa%20%23.png&v=1'
+  assert.equal(click({ ...button, querySelector: () => ({ getAttribute: () => src }) }), true)
+  assert.equal(h.messages.at(-1).path, '/home/xi/a #.png')
 })

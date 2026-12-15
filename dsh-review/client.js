@@ -654,6 +654,7 @@ window.__ModuleLoader__.load({
       if (!bridgeActive && !vscodeIframeHint()) return;
       try { document.documentElement.classList.add("dsh-vscode-iframe"); } catch (err) { /* noop */ }
       const css = [
+        'html.dsh-vscode-iframe [data-message-attachments] > span[title] { cursor: pointer; }',
         // Scope the sizing rules to DSH conversation slots inside VS Code.
         // The measured column excludes an open files pane. Keep the outer
         // widths in sync without changing padding inside cards or code blocks.
@@ -811,28 +812,13 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * @returns {boolean} true once the live 设置 snapshot has landed.
-     * @description dsh settings-scope lifecycle is 'loading' → 'ready'/'unavailable'
-     * (value stays undefined until the first accepted read; dsh-web-ui gates the
-     * same way). Watchdog ticks fire BEFORE the settings fetch settles, so
-     * anything acting on user opt-outs must gate on this, never on defaults.
-     */
-    function reviewSettingsReady() {
-      if (!reviewSettingsScope || typeof reviewSettingsScope.getSnapshot !== "function") return false;
-      try {
-        const s = reviewSettingsScope.getSnapshot();
-        return !!(s && s.status === "ready");
-      } catch (e) { return false; }
-    }
-
-    /**
-     * @returns {{ fileSend: string, snippetSend: string, jobsTerminal: boolean, openFilesInVscode: boolean, annotationToDsh: boolean, annoHeapBridge: boolean }}
+     * @returns {{ fileSend: string, snippetSend: string, jobsTerminal: boolean, annotationToDsh: boolean, annoHeapBridge: boolean }}
      * @description Live 设置 → 插件配置 values; defaults if the scope is not ready.
      */
     function getReviewSettings() {
       // Default to pointer: matches the user's persisted yaml choice; fence
       // is only used when the live scope explicitly says fence.
-      const d = { fileSend: "path", snippetSend: "pointer", jobsTerminal: false, openFilesInVscode: true, annotationToDsh: true, annoHeapBridge: true };
+      const d = { fileSend: "path", snippetSend: "pointer", jobsTerminal: false, annotationToDsh: true, annoHeapBridge: true };
       if (!reviewSettingsScope || typeof reviewSettingsScope.getSnapshot !== "function") return d;
       const snap = reviewSettingsScope.getSnapshot();
       const val = snap && snap.value;
@@ -845,7 +831,6 @@ window.__ModuleLoader__.load({
         fileSend: v.fileSend === "prefixed" ? "prefixed" : "path",
         snippetSend: v.snippetSend === "pointer" ? "pointer" : "fence",
         jobsTerminal: v.jobsTerminal === true,
-        openFilesInVscode: v.openFilesInVscode !== false,
         annotationToDsh: v.annotationToDsh !== false,
         annoHeapBridge: v.annoHeapBridge !== false,
       };
@@ -982,7 +967,7 @@ window.__ModuleLoader__.load({
         });
       }
       if (kind === "selection") {
-        const path = /^[a-z]:[\\/]/i.test(filePath) ? filePath.replace(/\\/g, "/") : filePath;
+        const path = /^(?:[a-z]:[\\/]|\\\\)/i.test(filePath) ? filePath.replace(/\\/g, "/") : filePath;
         const first = src.startLine, last = src.endLine ?? first;
         const lines = !src.notebook && /^(?:\/|[a-z]:\/)/i.test(path) && Number.isSafeInteger(first) &&
           first > 0 && Number.isSafeInteger(last) && last >= first && !/[\x00-\x1f]/.test(path);
@@ -1031,7 +1016,7 @@ window.__ModuleLoader__.load({
     function mintRefs(refs) {
       return refs.map(function (r) {
         // File/folder chips ride dsh's native "reference" source: native icon,
-        // openable in the right sidebar, native serialize/persistence.
+        // native serialization and persistence. The iframe routes file opens to VS Code.
         if (r.kind === "file" || r.kind === "folder") {
           const mention = fileMention(r.path);
           const label = String(r.label || String(r.path || "").split(/[\\/]/).pop() || r.path);
@@ -1498,8 +1483,7 @@ window.__ModuleLoader__.load({
           return true;
         }
 
-        // 0.1.67: the click-interception patch lives in another closure; expose
-        // the composer refocus so the insert-guard branch can hand focus back.
+        // Let the sidebar bridge return focus to the active composer.
         try { window.__dshrFocusComposer = focusComposer; } catch (err) { /* noop */ }
         // (0.2.8) ③ draft bridge for the anno prepare/append protocol.
         try {
@@ -1666,7 +1650,7 @@ window.__ModuleLoader__.load({
         function postState(extra) {
           // 0.1.82: only the scope-request message has ever reached the extension, so all
           // client-side events (tracked / dropped / request-received / removed) ride on it.
-          const msg = { type: "dshScopeRequest", build: "2.6.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
+          const msg = { type: "dshScopeRequest", build: "2.6.3", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
           try { Object.assign(msg, extra || {}); } catch (err) { /* noop */ }
           try { window.parent.postMessage(msg, "*"); } catch (err) { /* noop */ }
         }
@@ -2026,7 +2010,7 @@ window.__ModuleLoader__.load({
           }
           return false;
         }
-        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.6.2" }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.6.3" }, "*"); } catch (err) { /* noop */ }
         window.__dshrTracked = function () { return Array.from(trackedRefs.keys()); };
         window.__dshrRemoveChip = function (nm) {
           const name = String(nm || '');
@@ -2100,9 +2084,6 @@ window.__ModuleLoader__.load({
               setTimeout(function () { focusComposer(caretAt); }, 0);
               setTimeout(function () { focusComposer(caretAt); }, 50);
               setTimeout(function () { ensureCaretAfterChip(); }, 300);
-              // 0.1.67 insert-guard: the click that follows a fresh chip is the
-              // user placing the caret, not a request to open the file.
-              try { window.__dshrRefGuardUntil = Date.now() + 800; } catch (err) { /* noop */ }
               setTimeout(function () { try { caretDiag("insertReference", inputHub.shell(sessionId)); } catch (err) { /* noop */ } }, 320);
               trackInsertedRefs(refs, list);
               return { mode: "chip", count: references.length, reason: "" };
@@ -2149,7 +2130,6 @@ window.__ModuleLoader__.load({
             caretWantedAt = Date.now();
             setTimeout(function () { focusComposer(caretAt); }, 0);
             setTimeout(function () { focusComposer(caretAt); }, 50);
-            try { window.__dshrRefGuardUntil = Date.now() + 800; } catch (err) { /* noop */ }
             setTimeout(function () { try { caretDiag("pasteBegin", inputHub.shell(sessionId)); } catch (err) { /* noop */ } }, 320);
             trackInsertedRefs(list);
             return { mode: "chip", count: references.length, reason: "" };
@@ -2234,7 +2214,7 @@ window.__ModuleLoader__.load({
             setTimeout(compactNativeStatsLine, 800);
             applyZoom();
             // Scope is owned by apply()-level listener; ask again in case early posts were dropped.
-            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.3", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
             return;
           }
           if (msg.type === "dshChromeState") {
@@ -3130,7 +3110,6 @@ window.__ModuleLoader__.load({
           const [draftFileSend, setDraftFileSend] = useState(null);
           const [draftSnippetSend, setDraftSnippetSend] = useState(null);
           const [draftJobsTerminal, setDraftJobsTerminal] = useState(null);
-          const [draftOpenFilesVs, setDraftOpenFilesVs] = useState(null);
           const [draftAnnotationToDsh, setDraftAnnotationToDsh] = useState(null);
           const [draftAnnoHeapBridge, setDraftAnnoHeapBridge] = useState(null);
           const [saving, setSaving] = useState(false);
@@ -3139,19 +3118,16 @@ window.__ModuleLoader__.load({
           const liveFileSend = live.fileSend;
           const liveSnippetSend = live.snippetSend;
           const liveJobsTerminal = live.jobsTerminal;
-          const liveOpenFilesVs = live.openFilesInVscode;
           const liveAnnotationToDsh = live.annotationToDsh;
           const liveAnnoHeapBridge = live.annoHeapBridge;
           const shownFileSend = draftFileSend == null ? liveFileSend : draftFileSend;
           const shownSnippetSend = draftSnippetSend == null ? liveSnippetSend : draftSnippetSend;
           const shownJobsTerminal = draftJobsTerminal == null ? liveJobsTerminal : draftJobsTerminal;
-          const shownOpenFilesVs = draftOpenFilesVs == null ? liveOpenFilesVs : draftOpenFilesVs;
           const shownAnnotationToDsh = draftAnnotationToDsh == null ? liveAnnotationToDsh : draftAnnotationToDsh;
           const shownAnnoHeapBridge = draftAnnoHeapBridge == null ? liveAnnoHeapBridge : draftAnnoHeapBridge;
           const dirty = shownFileSend !== liveFileSend
             || shownSnippetSend !== liveSnippetSend
             || shownJobsTerminal !== liveJobsTerminal
-            || shownOpenFilesVs !== liveOpenFilesVs
             || shownAnnotationToDsh !== liveAnnotationToDsh
             || shownAnnoHeapBridge !== liveAnnoHeapBridge;
           const available = snap && snap.status === "ready";
@@ -3161,11 +3137,10 @@ window.__ModuleLoader__.load({
             setDraftFileSend(null);
             setDraftSnippetSend(null);
             setDraftJobsTerminal(null);
-            setDraftOpenFilesVs(null);
             setDraftAnnotationToDsh(null);
             setDraftAnnoHeapBridge(null);
             setFailed(false);
-          }, [liveFileSend, liveSnippetSend, liveJobsTerminal, liveOpenFilesVs, liveAnnotationToDsh, liveAnnoHeapBridge]);
+          }, [liveFileSend, liveSnippetSend, liveJobsTerminal, liveAnnotationToDsh, liveAnnoHeapBridge]);
 
           if (!available) return null;
 
@@ -3173,7 +3148,6 @@ window.__ModuleLoader__.load({
             setDraftFileSend(null);
             setDraftSnippetSend(null);
             setDraftJobsTerminal(null);
-            setDraftOpenFilesVs(null);
             setDraftAnnotationToDsh(null);
             setDraftAnnoHeapBridge(null);
             setFailed(false);
@@ -3194,9 +3168,6 @@ window.__ModuleLoader__.load({
             }
             if (shownJobsTerminal !== liveJobsTerminal) {
               chain = chain.then(function () { return reviewScope.set("jobsTerminal", shownJobsTerminal); });
-            }
-            if (shownOpenFilesVs !== liveOpenFilesVs) {
-              chain = chain.then(function () { return reviewScope.set("openFilesInVscode", shownOpenFilesVs); });
             }
             if (shownAnnotationToDsh !== liveAnnotationToDsh) {
               chain = chain.then(function () { return reviewScope.set("annotationToDsh", shownAnnotationToDsh); });
@@ -3277,22 +3248,6 @@ window.__ModuleLoader__.load({
                 h("div", null,
                   h("label", { htmlFor: "dshr-jobs-terminal" }, "在 VS Code 显示任务终端"),
                   h("p", { className: "dshr-hint" }, "开启后 agent 的后台 bash 任务才会在 VS Code 弹出只读终端标签；关闭只影响之后的新任务，已打开的终端不受影响。默认关。"),
-                ),
-              ),
-              h("div", { className: "dshr-field" },
-                h("input", {
-                  id: "dshr-open-files-vs",
-                  type: "checkbox",
-                  checked: shownOpenFilesVs,
-                  disabled: !writable || saving,
-                  onChange: function (e) {
-                    setDraftOpenFilesVs(!!e.target.checked);
-                    setFailed(false);
-                  },
-                }),
-                h("div", null,
-                  h("label", { htmlFor: "dshr-open-files-vs" }, "点击文件用 VS Code 编辑器打开"),
-                  h("p", { className: "dshr-hint" }, "点击对话里的文件链接 / 产物卡片 / 行内文件提及时,在 VS Code 编辑器打开该文件,而不是 dsh 内置预览(仅 VS Code 侧栏内生效;关闭后恢复 dsh 原生预览)。默认开。"),
                 ),
               ),
               h("div", { className: "dshr-field" },
@@ -3496,7 +3451,7 @@ window.__ModuleLoader__.load({
       const { uiWorkspace, workspaces, sessions } = ctx;
 
       function openCode(target, sessionId, keepFocus = true) {
-        if (vscodeIframeHint() && getReviewSettings().openFilesInVscode) {
+        if (inVscodeIframe()) {
           postScopeMessage("dshOpenFile", {
             path: target.path, startLine: target.startLine, endLine: target.endLine, keepFocus,
           });
@@ -3981,28 +3936,81 @@ window.__ModuleLoader__.load({
         } catch (err) { menuPatchObserver = null; }
       }
 
-      // ---- Open clicked files in the VS Code editor (0.1.58) -----------------
-      // dsh routes every clickable file reference — turnTail produced-file
-      // chips, inline-code file mentions, and tool-row .fileLink buttons —
-      // through the owner openFile, which on the web client opens a
-      // document-preview tab in the right sidebar (dsh-resource://file →
-      // ui-sidebar-documentpreview). In the VS Code workbench that preview
-      // duplicates the editor the user is already looking at, so with the
-      // openFilesInVscode setting on (default) we capture those clicks and
-      // post the path to the extension (dshOpenFile → openTextDocument).
-      // Path source per the official ui-deliverables README: chips and
-      // mentions carry the FULL path in title; .fileLink buttons only show
-      // session-cwd-relative text, so relative paths are resolved host-side
-      // against the session cwd + window workspace folders.
+      // Resolve native opens before the DSH sidebar creates a preview tab.
+      // Chat/mentions use openResource, the file tree uses openResourceIn.
       let fileOpenListener = null;
-      function currentSessionCwd() {
+      let fileRouterActive = false;
+      function currentSessionCwd(sessionId) {
         try {
-          const ssnap = ctx.sessions.list.getSnapshot();
-          const id = currentSessionOf(ssnap);
-          const rec = id && ssnap.byId ? ssnap.byId[id] : null;
-          return rec && rec.cwd ? String(rec.cwd) : "";
-        } catch (err) { return ""; }
+          const snap = sessions.list.getSnapshot();
+          const id = sessionId || currentSessionOf(snap);
+          const row = snap.byId?.[id];
+          return snap.projectionsBySession?.[id]?.values?.workingDirectory ||
+            row?.projectionValues?.workingDirectory || row?.cwd || "";
+        } catch { return ""; }
       }
+
+      function fileAddress(address) {
+        const match = /^dsh-resource:\/\/file\/(?:session\/([^/?#]+)\/|absolute\/)([^?#]+)(?:[?#].*)?$/.exec(address);
+        if (!match) return;
+        try {
+          const session = match[1] && decodeURIComponent(match[1]);
+          let path = match[2].split("/").map(decodeURIComponent).join("/");
+          // Absolute addresses omit one leading slash, including UNC addresses.
+          if (!session && !/^[a-z]:\//i.test(path)) path = "/" + path;
+          return { path, cwd: currentSessionCwd(session) };
+        } catch { return; }
+      }
+
+      function rangeLabel(text, path) {
+        const m = text?.trim().match(/^(.+):(\d+)(?:[–-](\d+))?$/);
+        if (m && m[1] === path.split(/[\\/]/).pop()) {
+          return { startLine: Number(m[2]), endLine: Number(m[3] || m[2]) };
+        }
+        return {};
+      }
+
+      function installFileRouter(sidebar) {
+        const restore = [];
+        for (const [key, index] of [["openResource", 0], ["openResourceIn", 1]]) {
+          const original = sidebar[key];
+          if (typeof original !== "function") continue;
+          const own = Object.getOwnPropertyDescriptor(sidebar, key);
+          const route = function (...args) {
+            const target = fileAddress(args[index]);
+            if (!target || !inVscodeIframe()) return original.apply(this, args);
+            const line = args[index + 1]?.params?.line;
+            const event = window.event;
+            const label = event?.target?.closest?.("button, a")?.textContent;
+            const hint = rangeLabel(label, target.path);
+            postScopeMessage("dshOpenFile", {
+              ...target, keepFocus: !event?.altKey,
+              startLine: line ?? hint.startLine,
+              endLine: !line || line === hint.startLine ? hint.endLine : undefined,
+              literal: !line && !hint.startLine,
+            });
+          };
+          try {
+            sidebar[key] = route;
+            if (sidebar[key] !== route) continue;
+            if (key === "openResource") fileRouterActive = true;
+            restore.push(() => {
+              if (sidebar[key] !== route) return;
+              if (own) Object.defineProperty(sidebar, key, own);
+              else delete sidebar[key];
+            });
+          } catch { /* Older clients can still use the direct click handler. */ }
+        }
+        return () => {
+          fileRouterActive = false;
+          for (const undo of restore) undo();
+        };
+      }
+
+      if (vscodeIframeHint()) ctx.inject(["sidebarRight"], (scope) => {
+        scope.effect(() => installFileRouter(scope.sidebarRight));
+      });
+
       // (0.2.13) dsh-annotate@0.1.0 VERBATIM: the public session face is the
       // send — sessions.sessionOf(scope).prompt(parts, "queue") works while
       // IDLE and while GENERATING, no button, no Enter simulation, no draft
@@ -4262,121 +4270,111 @@ window.__ModuleLoader__.load({
         return "";
       }
 
-      let chipProbeLogged = false
-      function chipAbsPath(btn, want) {
-        // 0.1.70: user-message attachment chips label with the BASENAME only;
-        // the absolute path survives in the chip's React props (or an <img>
-        // src for image previews). Without this, the extension receives a bare
-        // name and its workspace-scoped findFiles misses files outside the
-        // workspace (e.g. /tmp/RustDesk-1000/cliprdr-server/*.png screenshots).
+      // Pasted images have no disk path. Pass the clicked Blob to a read-only
+      // VS Code editor. Never send a blob URL to the extension for fetching.
+      async function openAttachment(source, name, keepFocus) {
         try {
-          const img = btn.querySelector && btn.querySelector("img[src]")
-          if (img) {
-            let s = String(img.getAttribute("src") || "").split("#")[0].split("?")[0]
-            if (s.indexOf("file://") === 0) s = s.slice(7)
-            try { s = decodeURIComponent(s) } catch (err) { /* keep raw */ }
-            if (s.charAt(0) === "/" && s.slice(s.lastIndexOf("/") + 1) === want) return s
+          let file = source;
+          if (typeof source === "string") {
+            const res = await fetch(source, { credentials: "omit", referrerPolicy: "no-referrer" });
+            if (!res.ok || Number(res.headers.get("Content-Length")) > 32 * 1024 * 1024) throw Error("image");
+            file = await res.blob();
+            if (!file.type.startsWith("image/")) throw Error("image");
           }
-          const keys = Object.keys(btn)
-          let fk = null
-          for (let i = 0; i < keys.length; i++) {
-            if (keys[i].indexOf("__reactFiber$") === 0) { fk = keys[i]; break }
-          }
-          let fiber = fk ? btn[fk] : null
-          for (let hops = 0; fiber && hops < 24; hops++) {
-            const props = fiber.memoizedProps
-            if (props && typeof props === "object") {
-              const names = Object.keys(props)
-              if (!chipProbeLogged) {
-                chipProbeLogged = true
-                try {
-                  const dbg = names.filter(function (n) { return typeof props[n] === "string" })
-                    .slice(0, 8).map(function (n) { return n + "=" + String(props[n]).slice(0, 90) }).join(" ")
-                  postScopeMessage("dshPasteLog", { line: "[chip] props " + (dbg || "(no string props)") })
-                } catch (err) { /* noop */ }
-              }
-              for (let i = 0; i < names.length; i++) {
-                const v = props[names[i]]
-                if (typeof v === "string" && v.charAt(0) === "/" &&
-                  v.slice(v.lastIndexOf("/") + 1) === want) return v
-              }
-            }
-            fiber = fiber.return
-          }
-        } catch (err) { /* fiber shape changed */ }
-        return null
+          if (!file || file.size > 32 * 1024 * 1024) throw Error("size");
+          // The VS Code webview serializes nested ArrayBuffers as empty
+          // objects. Use a string for the last hop to the extension host.
+          const base64 = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result.split(",", 2)[1]);
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(file);
+          });
+          postScopeMessage("dshOpenFile", { keepFocus, attachment: { name, mime: file.type, base64 } });
+        } catch {
+          postScopeMessage("dshOpenFile", { error: "attachment" });
+        }
       }
-      function fileOpenTargetPath(btn) {
-        const title = btn.getAttribute && btn.getAttribute("title");
-        if (typeof title === "string" && title.charAt(0) === "/") return title;
-        if (title?.startsWith("@") && btn.closest?.('[data-ref-chip="file"],[data-composer-chip="reference"]')) {
-          const path = title.slice(1).replace(/^"|"$/g, "");
-          if (/^(?:\/|[a-z]:[\\/])/i.test(path)) return path;
+
+      // DSH renders file attachments as inert spans. Match the card by its
+      // React key so two uploads with the same name keep their own content ID.
+      function attachmentFor(card) {
+        const key = Object.keys(card).find(k => k.startsWith("__reactFiber$"));
+        let node = card[key];
+        const index = /^file:(\d+)$/.exec(node?.key)?.[1];
+        for (let i = 0; node && i < 16; i++, node = node.return) {
+          const props = node.memoizedProps;
+          const file = index !== undefined ? props?.content?.attachments?.[index]?.file : props?.attachment?.file;
+          if (file?.name === card.title) return file;
         }
-        if (btn.classList) {
-          for (let j = 0; j < btn.classList.length; j++) {
-            // CSS-module token for the tool-row link appears in BOTH naming
-            // schemes across dsh packages ("_fileLink_<hash>" leading-name,
-            // and "<hash>_fileLink" leading-hash) — match either.
-            const t = btn.classList[j];
-            if (t.indexOf("_fileLink_") === 0 || (t.length > 9 && t.endsWith("_fileLink"))) {
-              const txt = (btn.textContent || "").trim();
-              if (txt) return txt;
-            }
-          }
-        }
-        // "Edited N files" summary-card rows (0.1.64): the label is a bare
-        // basename with an extension — no title, no fileLink class. Accept a
-        // single-line full-text basename match only, so prose buttons
-        // ("全部接受", "Skip", "Next") never fire. Row text may carry the
-        // "+7 −0" diff stats inside the same button — strip a trailing stat
-        // group before testing.
-        const full = (btn.textContent || "").trim();
-        if (full.length > 1 && full.length <= 120 && full.indexOf("\n") < 0) {
-          const cand = full.replace(/[+−+-]\d+\s*[−+-]\s*\d+\s*$/, "").trim();
-          // 0.1.66: card rows may label files with a WORKSPACE-RELATIVE path
-          // ("dsh-review/client.js"), not just a bare basename — the extension
-          // resolves relative paths against the session cwd /
-          // workspace roots. So only reject backslashes and glob junk.
-          if (cand.length > 1 && cand.indexOf("\\") < 0 && cand.indexOf("*") < 0 &&
-            cand.indexOf("?") < 0 && cand.indexOf("<") < 0 && cand.indexOf(">") < 0 &&
-            cand.indexOf("|") < 0 && cand.charAt(0) !== "/" &&
-            /\.[A-Za-z][A-Za-z0-9]{0,7}$/.test(cand)) {
-            // 0.1.70: bare-basename labels (user-message chips) lost their
-            // directory — recover the absolute path from the chip's own data.
-            if (cand.indexOf("/") < 0) {
-              const abs = chipAbsPath(btn, cand)
-              if (abs) return abs
-            }
-            return cand;
-          }
-        }
-        // Collapsed single-file card (0.1.65): title "Edited CHANGELOG.md" plus
-        // a "Preview in sidebar" subtitle; spans concatenate inside textContent
-        // ("Edited CHANGELOG.mdPreview in sidebar"). Take the basename out of
-        // the "Edited <name.ext>" prefix.
-        if (full.length > 1 && full.length <= 160 && full.indexOf("\n") < 0) {
-          const m = full.match(/^Edited\s+([^/\\\n]+?\.[A-Za-z][A-Za-z0-9]{0,7})/);
-          if (m && m[1]) {
-            const name = m[1].trim();
-            if (name.indexOf("*") < 0 && name.indexOf("?") < 0 && name.indexOf("<") < 0 &&
-              name.indexOf(">") < 0 && name.indexOf("|") < 0) {
-              if (name.indexOf("/") < 0) {
-                const abs = chipAbsPath(btn, name)
-                if (abs) return abs
-              }
-              return name;
-            }
-          }
-        }
-        return null;
       }
+
+      function localImagePath(src) {
+        if (/^file:\/\//i.test(src)) return src;
+        try {
+          const url = new URL(src, document.baseURI);
+          if (url.origin === location.origin && url.pathname.endsWith("/api/file")) return url.searchParams.get("path");
+        } catch { /* not a DSH file URL */ }
+      }
+
+      function fileClickTarget(el) {
+        const btn = el.closest('button, a, [role="button"]');
+        const href = btn?.getAttribute("href");
+        if (href) {
+          const file = fileAddress(href);
+          if (file) return file;
+          const local = localImagePath(href);
+          if (local) return { path: local };
+          // Leave external URLs, including links labelled "foo.png", alone.
+          if (/^(?:[a-z][\w+.-]*:|\/\/|#)/i.test(href) && !/^[a-z]:[\\/]/i.test(href)) return;
+          if (/^(?:\.{0,2}\/|[a-z]:[\\/]|\\\\|~[\\/])/i.test(href) && /\.[a-z0-9]+(?:#L[\dL-]+)?$/i.test(href)) {
+            const path = decodeURIComponent(href);
+            return { path };
+          }
+          return;
+        }
+        const chip = el.closest('[data-ref-chip="file"], [data-composer-chip="reference"]');
+        if (chip) {
+          const title = chip.title || chip.querySelector("[title]")?.title || btn?.title || "";
+          const path = title.replace(/^@/, "").replace(/^"|"$/g, "");
+          if (path && (title.startsWith("@") || /^(?:\/|[a-z]:[\\/]|\\\\|~[\\/])/i.test(path))) return { path, literal: true };
+        }
+        const description = btn?.getAttribute("aria-describedby");
+        if (description && btn.closest("[data-changed-files]")) {
+          const path = document.getElementById(description)?.textContent;
+          if (path) return { path, literal: true };
+        }
+        const img = btn?.querySelector("img[src]");
+        if (img) {
+          const src = img.getAttribute("src");
+          const path = localImagePath(src);
+          if (path) return { path, literal: true };
+          // Restrict the lightbox override to DSH images. Other plugins also
+          // put icons, profile pictures and controls inside buttons.
+          if (btn.matches('button[data-variant], button[class*="_imageButton"], button[class*="_thumbnail"]') &&
+              /^(?:blob:|data:image\/|https?:\/\/)/i.test(src)) return { blob: src, name: img.alt || "image" };
+        }
+        if (!btn) {
+          const card = el.closest('[data-message-attachments] > span[title], [data-composer-card] div[title][class*="_card"]');
+          if (card) {
+            const file = attachmentFor(card);
+            if (file?.attachmentId) return { attachment: { id: file.attachmentId, name: file.name } };
+            if (file?.arrayBuffer) return { blob: file, name: file.name };
+          }
+        }
+        // Older clients lack the navigation service. Never guess a file from
+        // arbitrary button text (a workspace, model or tab can have that name).
+        if (!fileRouterActive && btn?.matches('[class*="_fileLink"], [class*="_fileMention"], [data-presented-files-row] button')) {
+          const path = btn.title || btn.textContent.trim();
+          if (path) return { path, ...rangeLabel(btn.textContent, path) };
+        }
+      }
+
       function fileOpenInstall() {
         if (fileOpenListener) return;
         fileOpenListener = function (e) {
           try {
             if (!(inVscodeIframe() || bridgeActive || vscodeIframeHint())) return;
-            if (!reviewSettingsReady() || !getReviewSettings().openFilesInVscode) return;
             // Our range chips have their own typed handler. The generic
             // filename detector would throw away the start/end lines.
             if (e.target?.closest?.('[data-dshr-code-link], [data-composer-chip="vscode-ref"]')) return;
@@ -4424,58 +4422,20 @@ window.__ModuleLoader__.load({
               });
               return;
             }
-            const btn = e.target && e.target.closest ? e.target.closest('button, a, [role="button"]') : null;
-            let raw = btn ? fileOpenTargetPath(btn) : null;
-            // Cards/rows are not always real buttons (the collapsed "Edited X"
-            // card is a plain div) — walk up to 6 ancestors and test each
-            // (0.1.65). The text-based matchers stay strict, so only
-            // file-card surfaces hit.
-            if (!raw) {
-              let node = e.target;
-              for (let i = 0; i < 6 && node && node !== document.body; i++) {
-                if (node.nodeType === 1) {
-                  raw = fileOpenTargetPath(node);
-                  if (raw) break;
-                }
-                node = node.parentElement;
-              }
-            }
-            if (!raw) return;
-            const inInsertGuard = Date.now() < (window.__dshrRefGuardUntil || 0);
+            const target = fileClickTarget(e.target);
+            if (!target) return;
             e.preventDefault();
-            // dsh's own click handlers sit on document too (capture, registered
-            // after ours). stopPropagation does NOT stop same-node listeners —
-            // the native preview still opened and hid itself via the width
-            // check. stopImmediatePropagation kills them: this click is
-            // ours now.
-            try { e.stopImmediatePropagation(); } catch (err) { e.stopPropagation(); }
-            if (inInsertGuard) {
-              // 0.1.67: right after we insert refs ourselves, the click that
-              // places the caret lands on the fresh chip. Opening the file moved
-              // VS Code focus into the editor, so every following keystroke
-              // typed into the FILE instead of the composer. Swallow the click
-              // (no VS Code open, no dsh preview) and hand focus back.
-              postScopeMessage("dshPasteLog", { line: "[openfile] suppressed (insert-guard) raw=" + raw });
-              try { if (window.__dshrFocusComposer) window.__dshrFocusComposer(); } catch (err) { /* noop */ }
-              return;
-            }
-            postScopeMessage("dshPasteLog", { line: "fileOpen raw=" + raw + (e.altKey ? " (focusEditor)" : "") });
-            // Alt/Option-click = pre-0.1.24 behaviour (open AND focus the file).
-            // A plain click keeps focus in the composer so typing continues in
-            // the draft; the file opens in the background.
-            // Markdown file buttons put only the path in title. Recover a
-            // range from the matching visible filename when one is present.
-            const hint = btn?.textContent?.trim().match(/^(.+):(\d+)(?:[–-](\d+))?$/);
-            const range = hint && hint[1] === raw.split(/[\\/]/).pop()
-              ? { startLine: Number(hint[2]), endLine: Number(hint[3] || hint[2]) } : {};
-            postScopeMessage("dshOpenFile", { path: raw, cwd: currentSessionCwd(), keepFocus: !e.altKey, ...range });
+            e.stopImmediatePropagation();
+            const keepFocus = !e.altKey;
+            if (target.blob) void openAttachment(target.blob, target.name, keepFocus);
+            else postScopeMessage("dshOpenFile", { cwd: currentSessionCwd(), keepFocus, ...target });
           } catch (err) { /* noop */ }
         };
-        try { document.addEventListener("click", fileOpenListener, true); } catch (err) { fileOpenListener = null; }
+        try { window.addEventListener("click", fileOpenListener, true); } catch (err) { fileOpenListener = null; }
       }
       function fileOpenTeardown() {
         if (fileOpenListener) {
-          try { document.removeEventListener("click", fileOpenListener, true); } catch (err) { /* noop */ }
+          try { window.removeEventListener("click", fileOpenListener, true); } catch (err) { /* noop */ }
           fileOpenListener = null;
         }
       }
@@ -4544,7 +4504,7 @@ window.__ModuleLoader__.load({
               try { ok = !!(window.__dshrRemoveChip && window.__dshrRemoveChip(nm)); } catch (err) { ok = false; }
               let watch = [];
               try { watch = (window.__dshrTracked && window.__dshrTracked()) || []; } catch (err) { watch = []; }
-              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.2", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
+              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.3", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
             });
           }
           if (msg.focusComposer) {
@@ -4553,7 +4513,7 @@ window.__ModuleLoader__.load({
           if (Array.isArray(msg.paths)) windowController.update(msg.paths, Array.isArray(msg.rawPaths) ? msg.rawPaths : []);
         }
         window.addEventListener("message", onScopeFromHost);
-        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.6.3", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
         return function () {
           window.removeEventListener("message", onScopeFromHost);
           windowController?.dispose();
@@ -4647,7 +4607,7 @@ window.__ModuleLoader__.load({
                 };
                 conversationApi.__dshrSendWrapped = true;
                 try { window.__dshrSendWrapped = true; } catch (err) { /* noop */ }
-                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.6.2)" }, "*"); } catch (err) { /* noop */ }
+                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.6.3)" }, "*"); } catch (err) { /* noop */ }
                 if (!window.__dshrStatClick) {
                   window.__dshrStatClick = true;
                   document.addEventListener("click", annoWatchContextPopover, true);

@@ -2,7 +2,7 @@
 
 在 VS Code 辅助侧栏使用 DeepSeek Harness（DSH）。本地窗口连接本机 DSH，Remote-SSH 窗口连接远端 DSH。扩展包已包含 DSH 桥接插件，只需在本机 VS Code 安装一次。
 
-[下载 2.6.2 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.6.2.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
+[下载 2.6.3 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.6.3.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
 
 ## 安装与升级
 
@@ -13,7 +13,7 @@
 也可用命令行安装下载的文件。
 
 ```sh
-code --install-extension ./dsh-review-vscode-2.6.2.vsix
+code --install-extension ./dsh-review-vscode-2.6.3.vsix
 ```
 
 ## 如何切换会话
@@ -57,7 +57,13 @@ VS Code 内固定使用浮动会话列表、当前窗口过滤和按需新建工
 
 代码选区默认只发送 Markdown 链接，例如 `[main.ts:10–12](</project/main.ts#L10-L12>)`。在 VS Code 设置中将 `dshReview.snippetSend` 改为 `fence`，还会附上插入时选中的整行原文，适合尚未保存的修改。Notebook 沿用单元格和行号标记。
 
-点击代码引用可在本地或 Remote-SSH 编辑器中选中对应行。关闭 DSH 代码审查设置中的「点击文件用 VS Code 编辑器打开」后，引用在 DSH 预览中定位到首行。文件引用由 DSH 识别，文件已移动或无法访问时可能显示原路径。
+### 在编辑器中打开文件
+
+在 DSH Review 侧栏点击文件、图片或代码引用，都会在当前 VS Code 窗口的编辑器中打开。代码引用会选中对应行。单击保留输入焦点，按住 `Alt`（Mac 上为 `Option`）单击可切换到编辑器。这是固定行为，旧版的关闭设置不再生效。独立浏览器中的 DSH 仍使用原生预览。
+
+相对路径先从会话当前目录解析，再检查当前窗口的工作区目录。支持 macOS 和 Linux 路径、Windows 盘符和 UNC 共享路径，以及 `file://` 链接。Remote-SSH 窗口只打开当前远程主机上的文件。文件缺失或无法确定唯一目标时会提示。
+
+粘贴的截图和上传的附件使用只读临时标签页，单个附件最大 32 MiB。重载窗口后可在对话中重新点击打开。磁盘上的普通文件和图片不受此限制。
 
 ## 常用操作
 

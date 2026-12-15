@@ -4,12 +4,12 @@
     "0.3.0-rc.2",
     "0.2.2-rc.1"
   ],
-  "version": "2.6.2",
-  "digest": "3cf89873f27f2413dcef0e86061f8acba51c10321b792d2d85d168a87479025c",
+  "version": "2.6.3",
+  "digest": "c488daabbc69cdaacc0b21b925ca4b9bbc8f24bdc0efabc5343dd39fb2cdafa3",
   "files": {
-    "index.js": "c7950adfd1bd342524952781b09182a18b7d1f8cb7f403cb42c937b3c3061193",
-    "jobs.js": "ddcbb77484dab3ba1db76711f20b7dd9850ff13f5e8715f0aa87df7c51217961",
-    "client.js": "94d43c89f6b816690ef2df1aa0b1c7e3fa63eedad6d6a7d93a8d9bd2c041dac0",
+    "index.js": "625b9d58473f612293564c163ae7a61d4734c4449d729e75211492e2d70cb1ea",
+    "jobs.js": "4bc1b663179eaa387dfeab5b921599251dbd43bed20f758707f0799d1edf1976",
+    "client.js": "bc07de40e64fba47d70de3b8b874dd3a2512bdd8dc0214347b16711e50de70dd",
     "workbench.js": "1066a0694dfb00e36fe83efd3b79644c4ce0f8f98ed1e50dae6983473b11c252",
     "cordis.patch.yml": "71f7ec23abaed75f849f4daceaa5060d3c0bc6bc283a88f1dce7e6ed7ad5b634",
     "gateway.js": "d9a2435b37397ea1fa2840a938d500eea8cc30ebb89e08cc1ba6dcf6c5f3fe4a"

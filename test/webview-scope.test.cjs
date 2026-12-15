@@ -89,9 +89,9 @@ test('folder names survive HTML script serialization', () => {
 test('fixed sidebar behavior has no legacy controls or settings, unrelated preferences remain', () => {
   const client = readFileSync(require.resolve('../dsh-review/client.js'), 'utf8')
   const schema = readFileSync(require.resolve('../dsh-review/index.js'), 'utf8')
-  assert.doesNotMatch(client + schema, /sidebarFloat|sidebarSide|autoWorkspace|scopeFilter/i)
-  assert.doesNotMatch(client, /dshr-(rail-side|sidebar-float|auto-workspace|scope-filter)/)
-  for (const key of ['file-send', 'snippet-send', 'jobs-terminal', 'open-files-vs']) {
+  assert.doesNotMatch(client + schema, /sidebarFloat|sidebarSide|autoWorkspace|scopeFilter|openFilesInVscode/i)
+  assert.doesNotMatch(client, /dshr-(rail-side|sidebar-float|auto-workspace|scope-filter|open-files-vs)/)
+  for (const key of ['file-send', 'snippet-send', 'jobs-terminal', 'annotation-to-dsh']) {
     assert.ok(client.includes('id: "dshr-' + key + '"'))
   }
 })

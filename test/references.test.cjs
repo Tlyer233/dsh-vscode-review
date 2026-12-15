@@ -143,3 +143,12 @@ test('a terminal block with embedded Markdown ends before the next code referenc
   assert.equal(c.codeLinkRule.match(text, 0).start, text.lastIndexOf(link))
   assert.equal(c.codeLinkRule.match(text, text.length), undefined)
 })
+
+test('Windows code chips round trip drive and UNC paths with spaces and punctuation', async () => {
+  const c = client()
+  for (const path of ['D:/项目 1/a#.ts', '//server/share/new file.ts']) {
+    const [chip] = c.mint({ ...ref, path: path.replaceAll('/', '\\') })
+    assert.equal(c.codeTarget(chip.ref).path, path)
+    assert.equal(c.codeLinkRule.match(await c.serializeRef(chip.ref), 0).data.endLine, 12)
+  }
+})

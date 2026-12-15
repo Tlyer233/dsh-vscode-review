@@ -13,7 +13,7 @@ const REVIEW_NS = 'dsh-review'
 /**
  * Minimal schemastery-shaped schema: callable resolver + toJSON for describe().
  * @param {unknown} value
- * @returns {{ fileSend: string, snippetSend: string, jobsTerminal: boolean, openFilesInVscode: boolean, annotationToDsh: boolean, annoHeapBridge: boolean }}
+ * @returns {{ fileSend: string, snippetSend: string, jobsTerminal: boolean, annotationToDsh: boolean, annoHeapBridge: boolean }}
  */
 function reviewConfigSchema(value) {
   const v = value && typeof value === 'object' ? value : {}
@@ -22,9 +22,6 @@ function reviewConfigSchema(value) {
     snippetSend: v.snippetSend === 'pointer' ? 'pointer' : 'fence',
     // Off by default: background-job terminals stay out of VS Code until asked.
     jobsTerminal: v.jobsTerminal === true,
-    // On by default: in the VS Code workbench the built-in document preview
-    // duplicates the editor the user is already looking at.
-    openFilesInVscode: v.openFilesInVscode !== false,
     // Route browser element annotations to dsh (on) or keep VS Code's native
     // Copilot flow (off). The extension reads this to decide interception.
     annotationToDsh: v.annotationToDsh !== false,
@@ -38,7 +35,6 @@ reviewConfigSchema.toJSON = function toJSON() {
       fileSend: { type: 'string', default: 'path' },
       snippetSend: { type: 'string', default: 'fence' },
       jobsTerminal: { type: 'boolean', default: false },
-      openFilesInVscode: { type: 'boolean', default: true },
       annotationToDsh: { type: 'boolean', default: true },
       annoHeapBridge: { type: 'boolean', default: true },
     },

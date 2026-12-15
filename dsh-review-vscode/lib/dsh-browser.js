@@ -14,170 +14,28 @@ const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
 const remotePut = require('./remote-put.js')
-const { fileTarget, showCode } = require('./references')
+const { fileHost, openFile } = require('./file-opener')
+const { attachmentPreviews } = require('./attachment-preview')
 let electron = null
 try { electron = require('electron') } catch (e) { /* not available in remote extension host */ }
 const { execFile, execFileSync } = require('node:child_process')
 const crypto = require('node:crypto')
 
-/**
- * 0.1.26 last-resort resolver for labels that lost their directory (chip
- * basenames): bounded walk of ~/.dsh (attachments / plans / review settings)
- * and /tmp (screenshot & clipboard relay drop dirs). Exact-name match only,
- * depth <= 4, node_modules/.git skipped, visit cap keeps worst case ~0.5 s.
- * @param {string} base
- * @param {number} cap
- * @returns {string[]}
- */
-function fsScanForBase(base, cap) {
-  const roots = [path.join(os.homedir(), '.dsh'), '/tmp']
-  const hits = []
-  let visited = 0
-  const queue = roots.map((r) => [r, 0])
-  while (queue.length && hits.length < 6 && visited < cap) {
-    const item = queue.shift()
-    if (item[1] > 4) continue
-    let ents
-    try { ents = fs.readdirSync(item[0], { withFileTypes: true }) } catch (e) { continue }
-    for (const ent of ents) {
-      if (++visited > cap) break
-      const fp = path.join(item[0], ent.name)
-      if (ent.isDirectory()) {
-        if (ent.name === 'node_modules' || ent.name === '.git' || ent.name === 'Cache') continue
-        queue.push([fp, item[1] + 1])
-        continue
-      }
-      if (ent.name === base) hits.push(fp)
-    }
-  }
-  return hits
-}
-
-/**
- * Open a chip, an absolute Markdown link or a tool's workspace-relative file.
- * Preserve composer focus on a regular click, focus the editor on Alt-click.
- * @param {string} raw
- * @param {string} cwd
- * @param {{ keepFocus?: boolean, startLine?: number, endLine?: number }} [opts]
- */
-async function openFileFromDsh(raw, cwd, opts) {
-  const keepFocus = (!opts || opts.keepFocus === undefined) ? true : !!opts.keepFocus
+let openAttachment
+async function openFileFromDsh(raw, cwd, opts = {}) {
   try {
-    if (!raw) return
-    const target = fileTarget(raw, opts)
-    let p = target.path
     const authority = remotePut.remoteAuthority()
-    if (vscode.env.remoteName && !authority) throw Error('无法确定远程主机')
-    if (authority) {
-      // Never interpret a remote path as a local one, even when both exist.
-      const folders = vscode.workspace.workspaceFolders || []
-      if (p === '~' || p.startsWith('~/')) {
-        if (!state.hostHome) throw Error('未识别远程用户目录')
-        p = path.posix.join(state.hostHome, p.slice(1))
-      }
-      const roots = path.posix.isAbsolute(p) ? ['/'] :
-        [cwd, ...folders.map(f => f.uri.path)].filter(r => r && path.posix.isAbsolute(r))
-      for (const root of roots) {
-        const uri = vscode.Uri.from({ scheme:'vscode-remote', authority, path:path.posix.resolve(root,p) })
-        try { await vscode.workspace.fs.stat(uri) } catch { continue }
-        if (target.startLine) return await showCode(vscode, uri, target, keepFocus)
-        await vscode.commands.executeCommand('vscode.open', uri, {preview:false,preserveFocus:keepFocus})
-        return
-      }
-      if (path.posix.isAbsolute(p)) throw Error('找不到远程文件')
-      const matches = await vscode.workspace.findFiles('**/' + path.posix.basename(p), '**/node_modules/**', 2)
-      if (matches.length !== 1) throw Error('找不到唯一匹配的远程文件')
-      if (target.startLine) return await showCode(vscode, matches[0], target, keepFocus)
-      await vscode.commands.executeCommand('vscode.open', matches[0], {preview:false,preserveFocus:keepFocus})
-      return
-    }
-    // dsh labels files under the home dir as "~/dsh/..."; path.isAbsolute
-    // says false for "~", so it used to resolve to <workspace>/~/... and
-    // miss (workspace findFiles also can't reach ~/.dsh). Expand the
-    // leading ~ via os.homedir() before any resolution.
-    if (p === '~' || p.startsWith('~/') || p.startsWith('~' + path.sep)) {
-      p = path.join(os.homedir(), p.slice(1))
-    }
-    if (!path.isAbsolute(p)) {
-      const roots = []
-      if (cwd) roots.push(cwd)
-      for (const f of vscode.workspace.workspaceFolders || []) roots.push(f.uri.fsPath)
-      let hit = ''
-      for (const r of roots) {
-        try {
-          const cand = path.resolve(r, p)
-          if (fs.existsSync(cand)) { hit = cand; break }
-        } catch (e) { /* next root */ }
-      }
-      if (!hit) {
-        // dsh labels are basename-truncated (official decision note: the
-        // matcher only resolves a basename when it is unique among the
-        // turn's produced paths; ours is not). Search the workspace and
-        // prefer the candidate whose path ends with the label.
-        const base = path.basename(p)
-        const want = p.split('/').join(path.sep)
-        const found = await vscode.workspace.findFiles('**/' + base, '**/node_modules/**', 20)
-        let best = null
-        for (const uri of found) {
-          const fp = uri.fsPath
-          if (fp.endsWith(path.sep + want) && (!best || fp.length < best.length)) best = fp
-        }
-        if (!best) {
-          for (const uri of found) {
-            const fp = uri.fsPath
-            if (!best || fp.length < best.length) best = fp
-          }
-        }
-        hit = best || ''
-        if (!hit) {
-          // 0.1.26: workspace findFiles cannot reach files outside the
-          // workspace (RustDesk screenshots in /tmp, plan files in ~/.dsh).
-          const alt = fsScanForBase(base, 30000)
-          if (alt.length === 1) { hit = alt[0]; state.log('openFile fs-scan: ' + hit) }
-          else if (alt.length > 1) {
-            let pick = null
-            for (const fp of alt) {
-              if (fp.endsWith(path.sep + want) && (!pick || fp.length < pick.length)) pick = fp
-            }
-            if (!pick) for (const fp of alt) if (!pick || fp.length < pick.length) pick = fp
-            if (pick) { hit = pick; state.log('openFile fs-scan-multi n=' + alt.length + ' -> ' + hit) }
-          }
-        }
-      }
-      if (!hit) { state.log('openFile missing: ' + raw); dshFileToast('dsh: 文件未找到 ' + raw); return }
-      p = hit
-    } else if (!fs.existsSync(p)) {
-      // Absolute path from a chip/mention title that no longer
-      // exists (deleted/moved file) — same user-visible outcome.
-      state.log('openFile missing: ' + raw)
-      dshFileToast('dsh: 文件未找到 ' + raw)
-      return
-    }
-    const uri = vscode.Uri.file(p)
-    if (target.startLine) return await showCode(vscode, uri, target, keepFocus)
-    let doc = null
-    try {
-      doc = await vscode.workspace.openTextDocument(uri)
-    } catch (e) {
-      // Images and other binaries reject openTextDocument
-      // ("Binary contents are not supported" — hit on /tmp/*.png Read rows)
-      // and there are file types with dedicated editors (pdf...).
-      // Fall through to the generic opener so ANY openable file opens.
-      doc = null
-    }
-    if (doc) {
-      await vscode.window.showTextDocument(doc, { preview: false, preserveFocus: keepFocus })
+    const host = fileHost(vscode, authority, state)
+    if (opts.attachment) {
+      const root = state.hostData || (!authority && (process.env.DSH_HOME || path.join(os.homedir(), '.dsh')))
+      await openAttachment(opts.attachment, host, root, opts.keepFocus !== false)
     } else {
-      // Binary / dedicated-editor fallback: `vscode.open` has no preserveFocus
-      // option, so hand focus back to the sidebar when the caller wanted to
-      // keep typing in the composer.
-      await vscode.commands.executeCommand('vscode.open', uri)
-      if (keepFocus) setTimeout(() => { void focusDshSidebar() }, 30)
+      if (!raw) throw Error('无法读取附件，请检查图片访问权限或附件大小（最大 32 MiB）')
+      await openFile(vscode, host, raw, cwd, opts)
     }
-    state.log('openFile ' + p + (keepFocus ? ' (keepFocus)' : ''))
   } catch (e) {
-    state.log('openFile failed: ' + String((e && e.message) || e))
-    dshFileToast('dsh: 打开失败 ' + raw)
+    state.log('openFile failed: ' + e.message)
+    dshFileToast('DSH ' + e.message + (raw ? ' · ' + raw : ''))
   }
 }
 
@@ -1199,6 +1057,7 @@ async function sendAnnoDock(chips) {
 
 function setupDshBrowser(context, connection) {
   extensionContext = context
+  openAttachment = attachmentPreviews(vscode, context)
   iframeChrome = normalizeChrome(context.globalState.get(CHROME_KEY))
   // Deferred housekeeping so it never competes with activation.
   setTimeout(pruneOldReviewLogs, 5000)
@@ -1252,7 +1111,7 @@ function setupDshBrowser(context, connection) {
           return
         }
         if (msg.type === 'dshOpenFile') {
-          void openFileFromDsh(String(msg.path || ''), String(msg.cwd || ''), { keepFocus: msg.keepFocus !== false, startLine: msg.startLine, endLine: msg.endLine })
+          void openFileFromDsh(String(msg.path || ''), String(msg.cwd || ''), msg)
           return
         }
         if (msg.type === 'dshOpenPlan') {
