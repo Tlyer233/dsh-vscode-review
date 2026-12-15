@@ -2,14 +2,14 @@
 
 在 VS Code 辅助侧栏使用 DeepSeek Harness。打开本地文件夹时使用本机 DSH，打开 Remote-SSH 文件夹时使用工作区机器的 DSH。两种模式都支持文件引用、选区、会话过滤和后台任务终端。
 
-[下载 DSH Review 2.4.0](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.4.0.vsix) · [使用指南](dsh-review-vscode/README.md) · [版本记录](dsh-review-vscode/CHANGELOG.md)
+[下载 DSH Review 2.4.1](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.4.1.vsix) · [使用指南](dsh-review-vscode/README.md) · [版本记录](dsh-review-vscode/CHANGELOG.md)
 
 ## 安装
 
 在本机 VS Code 1.106 或更高版本中选择 **扩展 → 从 VSIX 安装**。也可以下载后在本机执行以下命令。
 
 ```sh
-code --install-extension ./dsh-review-vscode-2.4.0.vsix
+code --install-extension ./dsh-review-vscode-2.4.1.vsix
 ```
 
 打开受信任的工作区，点击辅助侧栏中的 **DSH Review**。VSIX 已包含桥接包。Mac 和 Linux 的自动模式会在工作区机器上安装或更新桥接插件。升级后如果窗口已打开，执行 **Developer: Reload Window**。

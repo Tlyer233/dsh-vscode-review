@@ -1,6 +1,6 @@
 {
   "name": "dsh-review",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "dsh review: VS Code sidebar bridge, chips, jobs & settings",
   "license": "MIT",
   "type": "module",
