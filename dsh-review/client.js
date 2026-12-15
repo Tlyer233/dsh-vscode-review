@@ -676,8 +676,13 @@ window.__ModuleLoader__.load({
         '  --dsh-composer-dock-inset: 0px !important;',
         '  --dsh-chat-end-inset: 0px !important;',
         '}',
+        // Apply the 0.5% inset once per side, relative to the live chat pane.
+        'html.dsh-vscode-iframe [data-slot="conversation.header"] > header,',
         'html.dsh-vscode-iframe [data-conversation-scroll] {',
-        '  margin-inline: 0 !important; padding-inline: 0 !important;',
+        '  padding-inline: 0.5% !important;',
+        '}',
+        'html.dsh-vscode-iframe [data-conversation-scroll] {',
+        '  margin-inline: 0 !important;',
         '  scrollbar-gutter: auto !important; scrollbar-width: thin !important;',
         '}',
         // The new-session screen may cap the whole composer at 720px.
@@ -688,8 +693,7 @@ window.__ModuleLoader__.load({
         'html.dsh-vscode-iframe [data-conversation-scroll] :has(> [data-chat-flow]),',
         'html.dsh-vscode-iframe [data-slot="conversation.composer.bar"] > *,',
         'html.dsh-vscode-iframe [data-conversation-content] [class*="_composerHero"] > :first-child,',
-        'html.dsh-vscode-iframe [data-conversation-content] :has(> [data-slot="conversation.hero.workspace"]),',
-        'html.dsh-vscode-iframe [data-slot="conversation.header"] > header {',
+        'html.dsh-vscode-iframe [data-conversation-content] :has(> [data-slot="conversation.hero.workspace"]) {',
         '  padding-inline: 0 !important;',
         '}',
         // The header normally hangs the files button into its right padding.
@@ -1590,7 +1594,7 @@ window.__ModuleLoader__.load({
         function postState(extra) {
           // 0.1.82: only the scope-request message has ever reached the extension, so all
           // client-side events (tracked / dropped / request-received / removed) ride on it.
-          const msg = { type: "dshScopeRequest", build: "2.5.3", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
+          const msg = { type: "dshScopeRequest", build: "2.5.4", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
           try { Object.assign(msg, extra || {}); } catch (err) { /* noop */ }
           try { window.parent.postMessage(msg, "*"); } catch (err) { /* noop */ }
         }
@@ -1950,7 +1954,7 @@ window.__ModuleLoader__.load({
           }
           return false;
         }
-        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.5.3" }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.5.4" }, "*"); } catch (err) { /* noop */ }
         window.__dshrTracked = function () { return Array.from(trackedRefs.keys()); };
         window.__dshrRemoveChip = function (nm) {
           const name = String(nm || '');
@@ -2159,7 +2163,7 @@ window.__ModuleLoader__.load({
             setTimeout(compactNativeStatsLine, 800);
             applyZoom();
             // Scope is owned by apply()-level listener; ask again in case early posts were dropped.
-            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.3", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.4", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
             return;
           }
           if (msg.type === "dshChromeState") {
@@ -4414,7 +4418,7 @@ window.__ModuleLoader__.load({
               try { ok = !!(window.__dshrRemoveChip && window.__dshrRemoveChip(nm)); } catch (err) { ok = false; }
               let watch = [];
               try { watch = (window.__dshrTracked && window.__dshrTracked()) || []; } catch (err) { watch = []; }
-              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.3", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
+              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.4", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
             });
           }
           if (msg.focusComposer) {
@@ -4423,7 +4427,7 @@ window.__ModuleLoader__.load({
           if (Array.isArray(msg.paths)) windowController.update(msg.paths, Array.isArray(msg.rawPaths) ? msg.rawPaths : []);
         }
         window.addEventListener("message", onScopeFromHost);
-        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.3", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.4", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
         return function () {
           window.removeEventListener("message", onScopeFromHost);
           windowController?.dispose();
@@ -4517,7 +4521,7 @@ window.__ModuleLoader__.load({
                 };
                 conversationApi.__dshrSendWrapped = true;
                 try { window.__dshrSendWrapped = true; } catch (err) { /* noop */ }
-                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.5.3)" }, "*"); } catch (err) { /* noop */ }
+                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.5.4)" }, "*"); } catch (err) { /* noop */ }
                 if (!window.__dshrStatClick) {
                   window.__dshrStatClick = true;
                   document.addEventListener("click", annoWatchContextPopover, true);

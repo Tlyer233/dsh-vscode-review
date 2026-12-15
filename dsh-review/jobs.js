@@ -404,7 +404,7 @@ export function installJobsBridge(ctx, settingsHooks) {
       auth: 'required',
       handler: (req, res, peer) => {
         if (!authorized(req, peer)) { unauthorized(res); return }
-        json(res, 200, { bridge: '2.5.3', protocol: 1 })
+        json(res, 200, { bridge: '2.5.4', protocol: 1 })
       },
     }))
 

@@ -2,7 +2,7 @@
 
 在 VS Code 辅助侧栏使用 DeepSeek Harness（DSH）。本地窗口连接本机 DSH，Remote-SSH 窗口连接远端 DSH。扩展包已包含 DSH 桥接插件，只需在本机 VS Code 安装一次。
 
-[下载 2.5.3 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.5.3.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
+[下载 2.5.4 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.5.4.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
 
 ## 安装与升级
 
@@ -13,7 +13,7 @@
 也可用命令行安装下载的文件。
 
 ```sh
-code --install-extension ./dsh-review-vscode-2.5.3.vsix
+code --install-extension ./dsh-review-vscode-2.5.4.vsix
 ```
 
 ## 如何切换会话
