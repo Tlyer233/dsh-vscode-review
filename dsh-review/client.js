@@ -417,7 +417,7 @@ window.__ModuleLoader__.load({
           if (match) return match;
         }
       }
-      return { key: JSON.stringify(roots), first: roots[0]?.[0], allows, preferred };
+      return { key: JSON.stringify(roots), count: roots.length, first: roots[0]?.[0], allows, preferred };
     }
 
     function visibleWorkspaces(snapshot, scope) {
@@ -1580,7 +1580,7 @@ window.__ModuleLoader__.load({
         function postState(extra) {
           // 0.1.82: only the scope-request message has ever reached the extension, so all
           // client-side events (tracked / dropped / request-received / removed) ride on it.
-          const msg = { type: "dshScopeRequest", build: "2.5.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
+          const msg = { type: "dshScopeRequest", build: "2.5.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
           try { Object.assign(msg, extra || {}); } catch (err) { /* noop */ }
           try { window.parent.postMessage(msg, "*"); } catch (err) { /* noop */ }
         }
@@ -1940,7 +1940,7 @@ window.__ModuleLoader__.load({
           }
           return false;
         }
-        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.5.0" }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.5.2" }, "*"); } catch (err) { /* noop */ }
         window.__dshrTracked = function () { return Array.from(trackedRefs.keys()); };
         window.__dshrRemoveChip = function (nm) {
           const name = String(nm || '');
@@ -2149,7 +2149,7 @@ window.__ModuleLoader__.load({
             setTimeout(compactNativeStatsLine, 800);
             applyZoom();
             // Scope is owned by apply()-level listener; ask again in case early posts were dropped.
-            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
             return;
           }
           if (msg.type === "dshChromeState") {
@@ -3134,7 +3134,7 @@ window.__ModuleLoader__.load({
             },
               h("span", { className: "dshr-headText" },
                 h("span", { className: "dshr-name" }, "代码审查"),
-                h("span", { className: "dshr-description" }, "侧栏贴边位置、任务终端、工作区会话显示，以及拖入文件 / 代码段时发给模型的格式。"),
+                h("span", { className: "dshr-description" }, "设置文件和代码片段的引用格式、任务终端、文件打开方式及浏览器批注。"),
               ),
               h("span", {
                 className: "dshr-chevron" + (open ? " dshr-chevronOpen" : ""),
@@ -3177,35 +3177,6 @@ window.__ModuleLoader__.load({
                   ),
                   h("p", { className: "dshr-hint" }, "整段：插入时快照正文；chip 仍显示「文件名 L1~L2」。指针模式路径同样带反引号。"),
                 ),
-                h("div", { className: "dshr-field" },
-                  h("label", { htmlFor: "dshr-rail-side" }, "侧栏位置"),
-                  h("select", {
-                    id: "dshr-rail-side",
-                    className: "dshr-select",
-                    disabled: !writable || saving,
-                    onChange: function (e) {
-                      setFailed(false);
-                    },
-                  },
-                    h("option", { value: "left" }, "左侧"),
-                    h("option", { value: "right" }, "右侧"),
-                  ),
-                  h("p", { className: "dshr-hint" }, "常驻侧栏贴窗口左/右边缘（VS Code 侧栏内生效，保存后立即换边；悬浮模式下不显示侧栏）。"),
-                ),
-              ),
-              h("div", { className: "dshr-field" },
-                h("input", {
-                  id: "dshr-sidebar-float",
-                  type: "checkbox",
-                  disabled: !writable || saving,
-                  onChange: function (e) {
-                    setFailed(false);
-                  },
-                }),
-                h("div", null,
-                  h("label", { htmlFor: "dshr-sidebar-float" }, "会话列表改为悬浮按钮"),
-                  h("p", { className: "dshr-hint" }, "开启：不显示侧栏，右上角常驻一个按钮：单击展开/收起悬浮会话列表（含底部设置，开关状态会记住），双击跳回本工作区最近活跃的会话。关闭：侧栏常驻显示。仅 VS Code 侧栏内生效。"),
-                ),
               ),
               h("div", { className: "dshr-field" },
                 h("input", {
@@ -3221,34 +3192,6 @@ window.__ModuleLoader__.load({
                 h("div", null,
                   h("label", { htmlFor: "dshr-jobs-terminal" }, "在 VS Code 显示任务终端"),
                   h("p", { className: "dshr-hint" }, "开启后 agent 的后台 bash 任务才会在 VS Code 弹出只读终端标签；关闭只影响之后的新任务，已打开的终端不受影响。默认关。"),
-                ),
-              ),
-              h("div", { className: "dshr-field" },
-                h("input", {
-                  id: "dshr-scope-filter",
-                  type: "checkbox",
-                  disabled: !writable || saving,
-                  onChange: function (e) {
-                    setFailed(false);
-                  },
-                }),
-                h("div", null,
-                  h("label", { htmlFor: "dshr-scope-filter" }, "侧栏只显示当前工作区的对话"),
-                  h("p", { className: "dshr-hint" }, "VS Code 侧栏会话列表隐藏其他工作区的分组与会话（分组 / 排序 / 归档筛选照常可用）。关闭后 VS Code 侧栏显示全部对话。浏览器打开不受影响。默认开。"),
-                ),
-              ),
-              h("div", { className: "dshr-field" },
-                h("input", {
-                  id: "dshr-auto-workspace",
-                  type: "checkbox",
-                  disabled: !writable || saving,
-                  onChange: function (e) {
-                    setFailed(false);
-                  },
-                }),
-                h("div", null,
-                  h("label", { htmlFor: "dshr-auto-workspace" }, "自动为新文件夹创建工作区"),
-                  h("p", { className: "dshr-hint" }, "VS Code 打开的文件夹若从未在 dsh 注册（如单独打开子文件夹），自动为它创建 dsh 工作区并在那里开新会话。关闭后这类窗口返回 dsh 首页并提示。默认开。"),
                 ),
               ),
               h("div", { className: "dshr-field" },
@@ -3592,8 +3535,18 @@ window.__ModuleLoader__.load({
           return create(input, ...args);
         });
 
-        let disposed = false, pending = false, selecting = false, queued = false;
+        let disposed = false, pending = false, selecting = false, queued = false, received = false;
         let attempted, landed = false;
+        // Confirm application, not just dispatch. No paths, titles or session
+        // identifiers leave the iframe in this acknowledgement.
+        function reportScope() {
+          const items = view().items;
+          const current = currentSessionOf(readSessions());
+          postScopeMessage("dshScopeApplied", {
+            folders: scope.count, visible: items.length,
+            selected: !!current && items.some(w => w.sessionIds.includes(current)),
+          });
+        }
         function schedule() {
           if (disposed || !scope.first || queued) return;
           queued = true;
@@ -3646,6 +3599,7 @@ window.__ModuleLoader__.load({
           } finally {
             selecting = false;
             if (request !== scope) schedule();
+            else if (!disposed) reportScope();
           }
         }
 
@@ -3658,7 +3612,8 @@ window.__ModuleLoader__.load({
         return {
           update(paths, rawPaths) {
             const next = windowScope(paths, rawPaths);
-            if (next.key === scope.key) return;
+            if (received && next.key === scope.key) return;
+            received = true;
             scope = next;
             document.documentElement.classList.toggle("dshr-scoped", !!scope.first);
             landed = false;
@@ -3667,7 +3622,7 @@ window.__ModuleLoader__.load({
             // Notify existing DSH selectors even when only VS Code changed.
             workspaces.list.invalidate?.();
             if (scope.first) { searchScopeInstall(); searchScopeSchedule(); }
-            else searchScopeTeardown();
+            else { searchScopeTeardown(); reportScope(); }
             schedule();
           },
           dispose() {
@@ -4471,7 +4426,7 @@ window.__ModuleLoader__.load({
               try { ok = !!(window.__dshrRemoveChip && window.__dshrRemoveChip(nm)); } catch (err) { ok = false; }
               let watch = [];
               try { watch = (window.__dshrTracked && window.__dshrTracked()) || []; } catch (err) { watch = []; }
-              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.0", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
+              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.2", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
             });
           }
           if (msg.focusComposer) {
@@ -4480,7 +4435,7 @@ window.__ModuleLoader__.load({
           if (Array.isArray(msg.paths)) windowController.update(msg.paths, Array.isArray(msg.rawPaths) ? msg.rawPaths : []);
         }
         window.addEventListener("message", onScopeFromHost);
-        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
         return function () {
           window.removeEventListener("message", onScopeFromHost);
           windowController?.dispose();
@@ -4574,7 +4529,7 @@ window.__ModuleLoader__.load({
                 };
                 conversationApi.__dshrSendWrapped = true;
                 try { window.__dshrSendWrapped = true; } catch (err) { /* noop */ }
-                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.5.0)" }, "*"); } catch (err) { /* noop */ }
+                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.5.2)" }, "*"); } catch (err) { /* noop */ }
                 if (!window.__dshrStatClick) {
                   window.__dshrStatClick = true;
                   document.addEventListener("click", annoWatchContextPopover, true);

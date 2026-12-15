@@ -1,0 +1,97 @@
+'use strict'
+const assert = require('node:assert/strict')
+const { readFileSync } = require('node:fs')
+const { createRequire } = require('node:module')
+const { runInNewContext } = require('node:vm')
+const test = require('node:test')
+
+const webviewOrigin = 'vscode-webview://test-window'
+const dshOrigin = 'http://127.0.0.1:43127'
+const host = {}
+const noop = () => {}
+
+// Run the Webview script shipped by the extension. Desktop VS Code sends
+// messages from another WindowProxy with the Webview's own origin.
+function sidebar(paths) {
+  const file = require.resolve('../dsh-review-vscode/lib/dsh-browser')
+  const local = createRequire(file)
+  const folders = paths.map(path => ({ uri: { scheme: 'vscode-remote', path, fsPath: '/wrong-host' } }))
+  const vscode = { workspace: { workspaceFolders: folders } }
+  const html = runInNewContext(readFileSync(file, 'utf8') + '\ndshWebviewHtml(url)', {
+    require: id => id === 'vscode' ? vscode : id === './remote-put.js' ? {} : local(id),
+    module: {}, Buffer, URL, url: dshOrigin,
+  })
+  const scripts = Array.from(html.matchAll(/<script [^>]+>([\s\S]*?)<\/script>/g))
+  assert.equal(scripts.length, 1)
+  const sent = [], replies = []
+  const child = { postMessage(msg, origin) { sent.push({ msg, origin }) } }
+  const frame = { contentWindow: child, src: dshOrigin, focus: noop }
+  let receive
+  runInNewContext(scripts[0][1], {
+    URL, clearTimeout: noop, setTimeout: noop,
+    window: { location: { origin: webviewOrigin }, addEventListener(name, fn) { if (name === 'message') receive = fn } },
+    document: {
+      addEventListener: noop,
+      getElementById: id => id === 'dsh-frame' ? frame : { classList: { add: noop, remove: noop } },
+    },
+    acquireVsCodeApi: () => ({ postMessage(msg) { replies.push(msg) } }),
+  })
+  const send = (data, source = host, origin = webviewOrigin) => receive({ data, source, origin })
+  const request = () => send({ type: 'dshScopeRequest' }, child, dshOrigin)
+  return { sent, replies, send, request, child }
+}
+
+test('the initial handshake carries all four window roots even if the first extension message was missed', () => {
+  const roots = ['/p/dsh_custom', '/p/dsh-claude-style', '/p/dsh-review-plugin', '/p/new-dsh-claude-style']
+  const w = sidebar(roots)
+  w.send({ type: 'dshBridgeHello' }, w.child, dshOrigin)
+  const scope = w.sent.find(x => x.msg.type === 'dshSetScope')
+  assert.equal(scope.origin, dshOrigin)
+  assert.deepEqual(Array.from(scope.msg.paths), roots)
+  assert.deepEqual(Array.from(scope.msg.rawPaths), roots)
+  const applied = { type: 'dshScopeApplied', folders: 4, visible: 3, selected: true }
+  w.send(applied, w.child, dshOrigin)
+  assert.equal(w.replies.at(-1), applied)
+})
+
+test('a same-origin VS Code wrapper updates the iframe, including a transition to zero roots', () => {
+  const w = sidebar(['/old'])
+  for (const paths of [['/project/B', '/project/A'], [], ['/project/C']]) {
+    w.send({ type: 'dshSetScope', paths, rawPaths: paths })
+    assert.deepEqual(w.sent.at(-1).msg.paths, paths)
+    assert.equal(w.sent.at(-1).origin, dshOrigin)
+    w.request()
+    assert.deepEqual(w.sent.at(-1).msg.paths, paths)
+  }
+})
+
+test('foreign origins, unrelated frames and the DSH frame itself cannot replace the host scope', () => {
+  const w = sidebar(['/allowed'])
+  const msg = { type: 'dshSetScope', paths: [] }
+  w.send(msg, {}, 'https://example.org')
+  w.send(msg, {}, 'null')
+  w.send(msg, {}, dshOrigin)
+  w.send(msg, w.child, webviewOrigin)
+  w.send(msg, w.child, dshOrigin)
+  w.send({ type: 'dshScopeApplied' }, {}, dshOrigin)
+  assert.equal(w.sent.length + w.replies.length, 0)
+  w.request()
+  assert.deepEqual(Array.from(w.sent.at(-1).msg.paths), ['/allowed'])
+})
+
+test('folder names survive HTML script serialization', () => {
+  const paths = ['/<custom>&"\\foo', '/p/</script><script id="x">bad()</script>']
+  const w = sidebar(paths)
+  w.request()
+  assert.deepEqual(Array.from(w.sent.at(-1).msg.paths), paths)
+})
+
+test('fixed sidebar behavior has no legacy controls or settings, unrelated preferences remain', () => {
+  const client = readFileSync(require.resolve('../dsh-review/client.js'), 'utf8')
+  const schema = readFileSync(require.resolve('../dsh-review/index.js'), 'utf8')
+  assert.doesNotMatch(client + schema, /sidebarFloat|sidebarSide|autoWorkspace|scopeFilter/i)
+  assert.doesNotMatch(client, /dshr-(rail-side|sidebar-float|auto-workspace|scope-filter)/)
+  for (const key of ['file-send', 'snippet-send', 'jobs-terminal', 'open-files-vs']) {
+    assert.ok(client.includes('id: "dshr-' + key + '"'))
+  }
+})

@@ -2,7 +2,7 @@
 
 在 VS Code 辅助侧栏使用 DeepSeek Harness（DSH）。本地窗口连接本机 DSH，Remote-SSH 窗口连接远端 DSH。扩展包已包含 DSH 桥接插件，只需在本机 VS Code 安装一次。
 
-[下载 2.5.1 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.5.1.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
+[下载 2.5.2 VSIX](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.5.2.vsix) · [更新记录](CHANGELOG.md) · [提交问题](https://github.com/Tlyer233/dsh-vscode-review/issues)
 
 ## 安装与升级
 
@@ -13,12 +13,14 @@
 也可用命令行安装下载的文件。
 
 ```sh
-code --install-extension ./dsh-review-vscode-2.5.1.vsix
+code --install-extension ./dsh-review-vscode-2.5.2.vsix
 ```
 
 ## 如何切换会话
 
 点击聊天区右上角的**会话列表按钮**，工作区和会话会浮在聊天区上方。点击会话即可进入对话。再次点击按钮、点击面板外的聊天区或按 `Esc` 可收起。展开和收起都保留聊天区原有宽度。
+
+VS Code 内固定使用浮动会话列表、当前窗口过滤和按需新建工作区。DSH 设置页不再提供这三项开关，旧设置不会覆盖这些规则。
 
 ### 当前窗口能看到什么
 

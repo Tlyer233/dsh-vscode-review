@@ -555,6 +555,9 @@ function dshWebviewHtml(url, opts) {
   const chrome = normalizeChrome((opts && opts.chrome) || iframeChrome)
   const nonce = crypto.randomBytes(18).toString('hex')
   const frameOrigin = new URL(u).origin
+  // A folder name can contain HTML. Keep the initial scope in the nonce
+  // script, never in the iframe URL, and escape script-closing characters.
+  const initialScope = JSON.stringify({ type: 'dshSetScope', ...scopePaths() }).replace(/</g, '\\u003c')
   const src = safe + (u.indexOf('?') >= 0 ? '&' : '?') + '_dshVscode=' + DSH_BOOT_ID + '&_t=' + Date.now() + '&' + chromeQuery(chrome)
   const overlayKind = opts && opts.overlay
   const deferFrame = overlayKind === 'offline' || overlayKind === 'restarting' || !!(opts && opts.deferFrame)
@@ -592,6 +595,11 @@ function dshWebviewHtml(url, opts) {
     '  var loading = document.getElementById("dsh-loading");' +
     '  var overlay = document.getElementById("overlay");' +
     '  var connected = false;' +
+    '  var frameOrigin = ' + JSON.stringify(frameOrigin) + ';' +
+    '  var windowScope = ' + initialScope + ';' +
+    '  function sendScope() {' +
+    '    if (frame.contentWindow) frame.contentWindow.postMessage(windowScope, frameOrigin);' +
+    '  }' +
     '  var dshChrome = ' + JSON.stringify(chrome) + ';' +
     '  var watchdog;' +
     '  function showOffline() {' +
@@ -756,9 +764,25 @@ function dshWebviewHtml(url, opts) {
     '    vscode.postMessage({ type: "dshWebviewDrop", raws: raws });' +
     '  }, true);' +
     '  window.addEventListener("message", function (event) {' +
-    '    if (event.source && event.source !== window && (event.source !== frame.contentWindow || event.origin !== new URL(frame.src).origin)) return;' +
     '    var msg = event.data;' +
-    '    if (!msg) return;' +
+    '    if (!msg || typeof msg.type !== "string") return;' +
+    // Desktop VS Code delivers host messages from a same-origin wrapper
+    // window. It is neither this window nor the embedded DSH frame.
+    '    if (event.source !== frame.contentWindow) {' +
+    '      if (event.origin === "null" || event.origin !== window.location.origin) return;' +
+    '      if (msg.type === "dshSetScope") {' +
+    '        if (!Array.isArray(msg.paths)) return;' +
+    '        windowScope = msg;' +
+    '        sendScope();' +
+    '      } else if (["dshInsertText","dshInsertRefs","dshPasteText","dshPasteImages","dshAnnoDock","dshRemoveReference","dshAnnoPrepared","dshAnnoFocus","dshAnnoProg","dshFocusComposer"].includes(msg.type)) {' +
+    '        frame.contentWindow.postMessage(msg, frameOrigin);' +
+    '        if (msg.type === "dshInsertText" || msg.type === "dshInsertRefs") frame.focus();' +
+    '      } else if (msg.type === "dshHostStatus" && !msg.up) showOffline();' +
+    '      else if (msg.type === "dshReload") reloadFrame(!!msg.force);' +
+    '      return;' +
+    '    }' +
+    '    if (event.origin !== frameOrigin) return;' +
+    '    if (msg.type === "dshScopeRequest" || msg.type === "dshBridgeHello") sendScope();' +
     '    if (msg.type === "dshDragOver") {' +
     '      try { frame.style.pointerEvents = "none"; } catch (e) {}' +
     '      if (ghostTimer) clearTimeout(ghostTimer);' +
@@ -779,17 +803,10 @@ function dshWebviewHtml(url, opts) {
     '    } else if (msg.type === "dshPasteImageRequest") {' +
     '      pasteLog("parent image request hadText=" + !!msg.hadText);' +
     '      forwardParentImages(!!msg.hadText);' +
-    '    } else if (msg.type === "dshInsertText" || msg.type === "dshInsertRefs" || msg.type === "dshPasteText" || msg.type === "dshPasteImages" || msg.type === "dshSetScope" || msg.type === "dshAnnoDock" || msg.type === "dshRemoveReference" || msg.type === "dshAnnoPrepared" || msg.type === "dshAnnoFocus" || msg.type === "dshAnnoProg") {' +
-    '      if (frame && frame.contentWindow) {' +
-    '        frame.contentWindow.postMessage(msg, "*");' +
-    '        if (msg.type === "dshInsertText" || msg.type === "dshInsertRefs") {' +
-    '          try { frame.focus(); } catch (e) {}' +
-    '        }' +
-    '      }' +
     '    } else if (msg.type === "dshChromeState") {' +
     '      dshChrome = { railSide: msg.railSide === "right" ? "right" : "left", railHidden: !!msg.railHidden, zoom: Number(msg.zoom) || 1 };' +
     '      vscode.postMessage(msg);' +
-    '    } else if (msg.type === "dshViewActive" || msg.type === "dshOpenExternal" || msg.type === "dshOpenFile" || msg.type === "dshOpenPlan" || msg.type === "dshScopeViolation" || msg.type === "dshScopeMissing" || msg.type === "dshWorkspaceCreated" || msg.type === "dshScopeRequest" || msg.type === "dshCopyText" || msg.type === "dshPasteRequest" || msg.type === "dshInsertResult" || msg.type === "dshShowCommands" || msg.type === "dshAnnoDelete" || msg.type === "dshAnnoConsumed" || msg.type === "dshAnnoPrepareReq") {' +
+    '    } else if (msg.type === "dshViewActive" || msg.type === "dshOpenExternal" || msg.type === "dshOpenFile" || msg.type === "dshOpenPlan" || msg.type === "dshScopeApplied" || msg.type === "dshScopeViolation" || msg.type === "dshScopeMissing" || msg.type === "dshWorkspaceCreated" || msg.type === "dshScopeRequest" || msg.type === "dshCopyText" || msg.type === "dshPasteRequest" || msg.type === "dshInsertResult" || msg.type === "dshShowCommands" || msg.type === "dshAnnoDelete" || msg.type === "dshAnnoConsumed" || msg.type === "dshAnnoPrepareReq") {' +
     '      vscode.postMessage(msg);' +
     '    } else if (msg.type === "dshReload") {' +
     '      reloadFrame(!!msg.force);' +
@@ -1352,6 +1369,11 @@ function setupDshBrowser(context, connection) {
           } catch (e) {
             state.log('dshOpenExternal failed: ' + (e && e.message || e))
           }
+          return
+        }
+        if (msg.type === 'dshScopeApplied') {
+          state.log('[dsh-scope] scope applied folders=' + Number(msg.folders)
+            + ' visible=' + Number(msg.visible) + ' selected=' + Boolean(msg.selected))
           return
         }
         if (msg.type === 'dshScopeViolation') {
