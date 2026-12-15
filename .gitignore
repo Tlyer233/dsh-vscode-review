@@ -12,3 +12,8 @@ final_entry-*
 REAL_map-*
 official_chip-*
 *.heapsnapshot
+
+# Dependencies are restored from the lockfile.
+node_modules/
+*.vsix.tmp
+*.log

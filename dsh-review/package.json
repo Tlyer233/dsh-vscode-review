@@ -1,6 +1,6 @@
 {
   "name": "dsh-review",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "description": "dsh review: VS Code sidebar bridge, chips, jobs & settings",
   "license": "MIT",
   "type": "module",
@@ -19,7 +19,8 @@
     "jobs.js",
     "client.js",
     "workbench.js",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "gateway.js"
   ],
   "dsh": {
     "bundle": {
@@ -28,14 +29,13 @@
     "client": {
       "platform": "web",
       "inject": [
-        "@deepseek-ai/dsh-client-runtime",
         "@deepseek-ai/dsh-client-ui-conversation",
         "@deepseek-ai/dsh-client-ui-input-trigger",
-        "@deepseek-ai/dsh-client-ui-settings-plugins"
+        "@deepseek-ai/dsh-client-ui-settings-general"
       ]
     }
   },
   "engines": {
-    "dsh": "0.2.2-rc.1"
+    "dsh": "0.3.0-rc.2 || 0.2.2-rc.1"
   }
 }

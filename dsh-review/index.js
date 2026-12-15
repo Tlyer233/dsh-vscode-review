@@ -1,6 +1,7 @@
 import { resolve } from 'node:path'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { ensureReviewRoot, reviewRoot } from './workbench.js'
+import { installGateway } from './gateway.js'
 import { installJobsBridge } from './jobs.js'
 
 export const name = 'dsh-review'
@@ -75,7 +76,7 @@ function installReviewSettings(ctx, entry, hooks) {
 }
 
 export function apply(ctx, config) {
-  const entry = config && typeof config === 'object' ? config : {}
+  const entry = config && typeof config === 'object' ? { ...config } : {}
   let source = () => entry
   // Card-saved settings live in <reviewRoot>/settings.json (migrated from the
   // legacy shadow/settings.json if present). They layer on top of the cordis
@@ -109,7 +110,8 @@ export function apply(ctx, config) {
   // installJobsBridge is idempotent (symbol flags), so the inject callback
   // re-running on service changes is safe.
   try {
-    ctx.inject(['jobs', 'webServer'], (sctx) => {
+    ctx.inject(['jobs', 'webServer', 'connection'], (sctx) => {
+      installGateway(sctx)
       installJobsBridge(sctx, {
         get: () => reviewConfigSchema({ ...source(), ...override }),
         set: (patch) => {

@@ -1,42 +1,53 @@
 # DSH Review
 
-在 VS Code 辅助侧栏使用工作区机器上的 DSH。支持发送代码选区、文件和终端选区，按工作区过滤会话，并在终端查看后台任务。
+在 VS Code 辅助侧栏使用 DeepSeek Harness。打开本地文件夹时使用本机 DSH，打开 Remote-SSH 文件夹时使用工作区机器的 DSH。两种模式都支持文件引用、选区、会话过滤和后台任务终端。
+
+[下载 DSH Review 2.4.0](https://github.com/Tlyer233/dsh-vscode-review/raw/main/dist/dsh-review-vscode-2.4.0.vsix) · [使用指南](dsh-review-vscode/README.md) · [版本记录](dsh-review-vscode/CHANGELOG.md)
 
 ## 安装
 
-1. 下载 [dsh-review-vscode-2.3.0.vsix](./dist/dsh-review-vscode-2.3.0.vsix)。在本机 VS Code 的扩展菜单选择 **从 VSIX 安装**。
-2. 打开本地文件夹或 Remote-SSH 文件夹，点击 DSH 侧栏。首次安装或更新后，已打开的窗口可执行 **Developer: Reload Window**。
-3. 如果工作区机器上没有 DSH，确认安装即可。已有 DSH 的用户保留原有账户、会话、配置和其他插件。
-
-也可在下载目录运行 `code --install-extension ./dsh-review-vscode-2.3.0.vsix`。只需在运行 VS Code 桌面的机器上安装一次。不要在 SSH 终端重复安装 UI 扩展。
-
-## 连接与版本
-
-| 情况 | 默认行为 |
-| --- | --- |
-| 本机 macOS 或 Linux 工作区 | 连接本机 DSH |
-| Remote-SSH 工作区 | 使用本机 OpenSSH 连接工作区的 SSH 别名，在远端检查、安装和运行 DSH |
-| DSH 0.2.2-rc.1 | 复用 CLI 和 web profile，自动校验并安装内置的 2.3.0 桥接插件 |
-| 其他 DSH 版本 | 保留现有安装，运行中的服务可通过原生浏览器入口打开，登录交给原版 DSH |
-| 仅有历史数据但找不到 CLI | 停止自动安装，恢复原 CLI 后重新检测 |
-
-- 自动模式需要受信任的工作区。SSH 要求该别名能在本机通过 `ssh -o BatchMode=yes <别名>` 连接，并允许转发至远端 Unix 套接字。连接失败不会切回本机。可用命令 **dsh: 手动连接 DSH 地址** 针对当前工作区设置可信地址，再用 **dsh: 跟随工作区重新连接** 恢复自动模式。
-- 自动安装面向 macOS 和支持用户级 systemd 的 Linux，支持 x64 和 arm64。缺少依赖时确认后在工作区机器的 `~/.local/share/dsh-review/` 安装专用 Node.js、pnpm 或 DSH。初次下载需要访问 nodejs.org 和 npm。Windows 本机保留原有安装脚本与传统模式。
-- 桥接包随 VSIX 分发。扩展通过 DSH 官方 CLI 装入工作区机器的 web profile。桥接更新需要重启时会明确提示。不会降级 DSH、复制另一台机器的密钥或软链接用户数据。
-- 后台服务由 macOS LaunchAgent 或 Linux 用户级 systemd 管理，复用已有的 `dsh-web.service`。退出 VS Code 会断开侧栏和终端，停止任务请使用 **dsh: 停止 dsh 后台任务**。定时任务要求主机保持唤醒、服务持续运行。Linux 最后一个登录会话退出后继续服务需要用户启用 linger。
-- 元素批注依赖本机 VS Code 的可选 CDP 配置。VSIX 不会修改用户的 `argv.json`。旧版的 `install.sh` 与 `install.ps1` 仍可用于手工部署，它们会更改桌面配置并清理旧 Shadow Git 存储。
-
-## 开发
-
-`dsh-review/` 是 DSH 插件源码，`dsh-review-vscode/` 是 VS Code UI 扩展。编辑桥接代码后先重打包，再运行测试和构建。版本白名单在 `dsh-review/package.json` 的 `engines.dsh`，当前只接受一个精确版本。
+在本机 VS Code 1.106 或更高版本中选择 **扩展 → 从 VSIX 安装**。也可以下载后在本机执行以下命令。
 
 ```sh
-node scripts/pack-bridge.cjs
-node --test test/*.test.cjs
-cd dsh-review-vscode
-npx @vscode/vsce package --skip-license -o ../dist/dsh-review-vscode-2.3.0.vsix
+code --install-extension ./dsh-review-vscode-2.4.0.vsix
 ```
 
-## License
+打开受信任的工作区，点击辅助侧栏中的 **DSH Review**。VSIX 已包含桥接包。Mac 和 Linux 的自动模式会在工作区机器上安装或更新桥接插件。升级后如果窗口已打开，执行 **Developer: Reload Window**。
 
-MIT
+| 工作区环境 | 行为 |
+| --- | --- |
+| DSH 0.3.0-rc.2 | 复用现有 Web 服务、账号、模型与会话 |
+| DSH 0.2.2-rc.1 | 保留已有 CLI，使用旧版连接接口 |
+| 其他版本 | 保留现有环境，提供原生 Web 入口 |
+| 无 CLI、无历史数据 | 确认后按需安装 Node.js、pnpm 和 DSH 0.3.0-rc.2 |
+| 仅有历史数据 | 提示恢复原 CLI，避免误用其他版本读取配置 |
+
+自动模式使用默认 Web 配置和回环 HTTP。SSH 工作区需要本机 OpenSSH 可使用同一别名非交互连接，并允许转发到 Unix 套接字。连接失败时不会改连本机。DSH 使用自己的登录流程，VS Code 扩展无需读取 DSH 密钥文件。
+
+DSH 后台服务由 launchd 或 systemd 管理。退出 VS Code 不会停止独立服务。主机休眠、退出系统账号或关闭服务器会影响任务执行。Linux 用户服务在最后一个登录会话退出后继续运行需要启用 linger。
+
+## 项目结构
+
+- [dsh-review-vscode](dsh-review-vscode) 是 VS Code 扩展根目录。包含扩展清单、入口、调试配置、图标、说明、许可证和变更日志。用 VS Code 打开此目录后可按 F5 调试。
+- [dsh-review](dsh-review) 是 DSH 侧桥接插件源码。修改后运行 `node scripts/pack-bridge.cjs` 生成内置包及摘要。
+- [test](test) 包含连接、权限、发布清单和安装回归测试。[dist](dist) 保存当前可安装 VSIX。
+
+## 开发与打包
+
+使用 Node.js 24.22.3 或更高的 24.x 版本，或者 Node.js 26.13.1 及以上版本。使用 npm 从锁文件恢复依赖。
+
+```sh
+cd dsh-review-vscode
+npm ci
+npm run vscode:prepublish
+npm test
+npm run package
+```
+
+打包自动执行 `vscode:prepublish`。产物包含桥接包和运行依赖。发布到 Marketplace 前请核实发布者账户 `dsn`、图标使用权限和扩展版本，确认测试与打包通过后单独发布。
+
+## 手动维护
+
+Windows 本机可使用 `install.ps1`。旧版双端安装脚本会调整桌面配置并清理 Shadow Git 存储。日常安装推荐使用 VSIX。移除 VS Code 扩展会保留工作区机器上的 DSH，如需单独移除桥接插件，在对应机器执行 `dsh plugin --profile web remove dsh-review`。
+
+[MIT License](dsh-review-vscode/LICENSE)

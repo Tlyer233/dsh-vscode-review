@@ -36,14 +36,9 @@
  * - `onJobsChanged(owner)` + `list(owner)` diff → `job` frames, and records
  *   jobId → owner Agent for the kill fence.
  *
- * Auth: browser session cookie, verified with the same algorithm as
- * dsh-review-vscode/lib/dsh-auth-proxy.js (HMAC-SHA256 over the
- * `$DSH_HOME/.credentials.yaml` client-connection/browser-session secret).
- * Fail closed: no verifiable secret → 401.
+ * WebServer enforces the host's access policy. On 0.2 the Connection
+ * service exposes the same check to individual route owners.
  */
-import { readFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import path from 'node:path'
 
 /** Marks a legacy `jobs.read` already wrapped by this module (idempotency flag). */
@@ -54,21 +49,7 @@ const WIRED = Symbol.for('dsh-review.jobsWired')
 const LOG_CHARS = 256 * 1024 // legacy per-job output tail window (character cap)
 const PUMP_MS = 400
 const HEARTBEAT_MS = 20000
-const COOKIE_PREFIX = 'dsh-auth-'
-const COOKIE_VERSION = 1
-const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 const TERMINAL = new Set(['completed', 'killed', 'failed'])
-
-function b64url(value) {
-  return Buffer.from(value).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/u, '')
-}
-
-/** Strict base64url decode (round-trip checked); undefined on malformed input. */
-function b64urlDecode(value) {
-  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]*$/.test(value) || value.length % 4 === 1) return undefined
-  const decoded = Buffer.from(value.replaceAll('-', '+').replaceAll('_', '/') + '='.repeat((4 - value.length % 4) % 4), 'base64')
-  return b64url(decoded) === value ? decoded : undefined
-}
 
 /**
  * Bounded per-job output log with positional reads (legacy path). Every
@@ -398,73 +379,14 @@ export function installJobsBridge(ctx, settingsHooks) {
   }, HEARTBEAT_MS)
   if (typeof heartbeat.unref === 'function') heartbeat.unref()
 
-  // ---- browser session cookie auth (same algorithm as dsh-auth-proxy) ------
-
-  let secret = null
-  let secretTried = false
-  const sessionSecret = () => {
-    if (secretTried) return secret
-    secretTried = true
-    try {
-      const home = process.env.DSH_HOME || path.join(homedir(), '.dsh')
-      const text = readFileSync(path.join(home, '.credentials.yaml'), 'utf8')
-      const m = text.match(/client-connection\/browser-session:[\s\S]{0,600}?\bsecret:\s*([A-Za-z0-9_-]{40,})/)
-      if (m) {
-        const decoded = b64urlDecode(m[1])
-        if (decoded && decoded.byteLength === 32) secret = decoded
-      }
-    } catch {
-      /* fail closed: routes answer 401 */
-    }
-    return secret
+  function authorized(req,peer) {
+    if (typeof ctx.connection.requestRejection === 'function')
+      return ctx.connection.requestRejection(req) === undefined
+    return peer != null
   }
-
-  const unauthorized = (res) => {
-    res.writeHead(401, { 'cache-control': 'no-store', 'content-type': 'text/plain; charset=utf-8' })
-    res.end('dsh web authentication required\n')
-  }
-
-  const authorized = (req) => {
-    const s = sessionSecret()
-    if (!s) return false
-    let authority
-    try {
-      authority = new URL('http://' + String(req.headers.host || '')).host
-    } catch {
-      return false
-    }
-    const cookieHeader = req.headers.cookie
-    if (typeof cookieHeader !== 'string') return false
-    const name = COOKIE_PREFIX + b64url(createHash('sha256').update(authority).digest())
-    let value
-    for (const seg of cookieHeader.split(';')) {
-      const at = seg.indexOf('=')
-      if (at > 0 && seg.slice(0, at).trim() === name) {
-        value = seg.slice(at + 1).trim()
-        break
-      }
-    }
-    if (!value) return false
-    const parts = value.split('.')
-    if (parts.length !== 3 || parts[0] !== 'v' + COOKIE_VERSION) return false
-    const body = b64urlDecode(parts[1])
-    const sig = b64urlDecode(parts[2])
-    if (!body || !sig) return false
-    const expected = createHmac('sha256', s).update(parts[1]).digest()
-    if (sig.byteLength !== expected.byteLength || !timingSafeEqual(sig, expected)) return false
-    let payload
-    try {
-      payload = JSON.parse(body.toString('utf8'))
-    } catch {
-      return false
-    }
-    const now = Date.now()
-    return Boolean(
-      payload && payload.version === COOKIE_VERSION && payload.authority === authority
-      && Number.isSafeInteger(payload.issuedAt) && Number.isSafeInteger(payload.expiresAt)
-      && payload.issuedAt <= now && payload.expiresAt > now
-      && payload.expiresAt - payload.issuedAt <= MAX_AGE_MS,
-    )
+  function unauthorized(res) {
+    res.writeHead(401, {'cache-control':'no-store'})
+    res.end()
   }
 
   const json = (res, status, value) => {
@@ -479,17 +401,19 @@ export function installJobsBridge(ctx, settingsHooks) {
     disposers.push(webServer.register({
       kind: 'exact',
       path: '/dsh-review/status',
-      handler: (req, res) => {
-        if (!authorized(req)) { unauthorized(res); return }
-        json(res, 200, { bridge: '2.3.0', protocol: 1 })
+      auth: 'required',
+      handler: (req, res, peer) => {
+        if (!authorized(req, peer)) { unauthorized(res); return }
+        json(res, 200, { bridge: '2.4.0', protocol: 1 })
       },
     }))
 
     disposers.push(webServer.register({
       kind: 'exact',
       path: '/dsh-review/events',
-      handler: (req, res) => {
-        if (!authorized(req)) { unauthorized(res); return }
+      auth: 'required',
+      handler: (req, res, peer) => {
+        if (!authorized(req, peer)) { unauthorized(res); return }
         if (req.method !== 'GET') { json(res, 405, { ok: false, error: 'method not allowed' }); return }
         res.writeHead(200, {
           'content-type': 'text/event-stream',
@@ -506,8 +430,9 @@ export function installJobsBridge(ctx, settingsHooks) {
     disposers.push(webServer.register({
       kind: 'prefix',
       path: '/dsh-review/jobs',
-      handler: (req, res) => {
-        if (!authorized(req)) { unauthorized(res); return }
+      auth: 'required',
+      handler: (req, res, peer) => {
+        if (!authorized(req, peer)) { unauthorized(res); return }
         let pathname
         try {
           pathname = new URL(req.url || '/', 'http://x').pathname
@@ -548,8 +473,9 @@ export function installJobsBridge(ctx, settingsHooks) {
       disposers.push(webServer.register({
         kind: 'exact',
         path: '/dsh-review/settings',
-        handler: (req, res) => {
-          if (!authorized(req)) { unauthorized(res); return }
+        auth: 'required',
+      handler: (req, res, peer) => {
+          if (!authorized(req, peer)) { unauthorized(res); return }
           if (req.method === 'GET') { json(res, 200, settingsHooks.get()); return }
           if (req.method === 'POST') {
             let body = ''

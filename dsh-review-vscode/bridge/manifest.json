@@ -1,12 +1,17 @@
 {
-  "dsh": "0.2.2-rc.1",
-  "version": "2.3.0",
-  "digest": "678cc7263911e19ba64d681da5db41c57499419fd173fa6877ab59a5154af416",
+  "dsh": "0.3.0-rc.2",
+  "supported": [
+    "0.3.0-rc.2",
+    "0.2.2-rc.1"
+  ],
+  "version": "2.4.0",
+  "digest": "09e9e777d9d9d9ad5fdf5e408846ea3e84c08bb9dab26030ebf4d96ed828a72e",
   "files": {
-    "index.js": "cf6d5f3ae07d57b79d1c73ffc704760f33f7fd68669ab285aa077d9c356bf020",
-    "jobs.js": "3737b983e80f39942d90175f1c811365d89f5064baa0d6ce21337e4f1521f1a4",
-    "client.js": "66b6d6a01ba94061af1cf4f628a91f7c975fde9ef2f2735955e44a10164d97be",
+    "index.js": "e387d0a67f6020630ed2523afead36720580e1734afc91f2a41d11f72c5b1a29",
+    "jobs.js": "1c8e9a522e79ce3bc0b652cc122df8f9436a599f759dc1fd02bb17bfc5a0330c",
+    "client.js": "e977914cdfadc97f4a922de73b9bd4e399e3ddd9ebabba408859fc29667b5952",
     "workbench.js": "1066a0694dfb00e36fe83efd3b79644c4ce0f8f98ed1e50dae6983473b11c252",
-    "cordis.patch.yml": "71f7ec23abaed75f849f4daceaa5060d3c0bc6bc283a88f1dce7e6ed7ad5b634"
+    "cordis.patch.yml": "71f7ec23abaed75f849f4daceaa5060d3c0bc6bc283a88f1dce7e6ed7ad5b634",
+    "gateway.js": "d9a2435b37397ea1fa2840a938d500eea8cc30ebb89e08cc1ba6dcf6c5f3fe4a"
   }
 }

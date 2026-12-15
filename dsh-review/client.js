@@ -63,7 +63,7 @@ window.__ModuleLoader__.load({
     const annoPrepPending = new Map();
     // (2.1.1) SEND-POINT GATE (user: "能不绑定enter吗? 直接卡dsh的发送"): the
     // upstream composer has exactly ONE submit funnel — sink -> conversation
-    // .sendSession(session, text, attachmentIds, mode, signal) (verified in
+    // .sendSession(session, text, attachmentIds, mode, signal, ...rest) (verified in
     // dsh-client-ui-conversation/lib/client.js 4685+15884). We wrap it on the
     // instance we already hold. Enter, the Send button, and the accelerated
     // chord ALL arrive here, with the GUI-already-resolved mode ('queue'|
@@ -73,18 +73,18 @@ window.__ModuleLoader__.load({
     // interception stays ONLY as fallback for builds without sendSession.
     const annoGatePending = new Map();
     var annoIframeBootAt = Date.now();
-    function annoSendGate(orig, session, text, attachmentIds, mode, signal) {
+    function annoSendGate(orig, session, text, attachmentIds, mode, signal, ...rest) {
       try {
-        if (!vscodeIframeHint() || !getReviewSettings().annotationToDsh) return orig(session, text, attachmentIds, mode, signal);
-        if (annoForwarding) return orig(session, text, attachmentIds, mode, signal);
+        if (!vscodeIframeHint() || !getReviewSettings().annotationToDsh) return orig(session, text, attachmentIds, mode, signal, ...rest);
+        if (annoForwarding) return orig(session, text, attachmentIds, mode, signal, ...rest);
         const t = String(text == null ? "" : text);
         if (t.trim() !== "" && t.trimStart().charAt(0) === "/") {
           try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] gate: slash command pass-through" }, "*"); } catch (err) { /* noop */ }
-          return orig(session, text, attachmentIds, mode, signal);
+          return orig(session, text, attachmentIds, mode, signal, ...rest);
         }
         let para = null;
         try { if (window.__dshaPeek) para = window.__dshaPeek(); } catch (err) { /* noop */ }
-        if (para === null && annoDockChips.length === 0) return orig(session, text, attachmentIds, mode, signal);
+        if (para === null && annoDockChips.length === 0) return orig(session, text, attachmentIds, mode, signal, ...rest);
         const req = ++annoPrepSeq;
         const base = para ? (t === "" ? para.text : t + "\n\n" + para.text) : t;
         try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] gate: block request req=" + req + " mode=" + String(mode) }, "*"); } catch (err) { /* noop */ }
@@ -97,7 +97,7 @@ window.__ModuleLoader__.load({
             const b = String(block || "");
             const finalText = b === "" ? base : (base === "" ? b : base + "\n\n" + b);
             try { if (para && para.sid !== null && para.sid !== undefined && window.__dshaClear) window.__dshaClear(para.sid); } catch (err) { /* noop */ }
-            const go = function () { resolve(orig(session, finalText, attachmentIds, mode, signal)); };
+            const go = function () { resolve(orig(session, finalText, attachmentIds, mode, signal, ...rest)); };
             try { annoProgFinish(go); } catch (err) { go(); }
           };
           annoGatePending.set(req, settle);
@@ -111,7 +111,7 @@ window.__ModuleLoader__.load({
         });
       } catch (err) {
         try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] gate error -> native passthrough: " + String(err).slice(0, 90) }, "*"); } catch (e2) { /* noop */ }
-        return orig(session, text, attachmentIds, mode, signal);
+        return orig(session, text, attachmentIds, mode, signal, ...rest);
       }
     }
     // (0.2.22) SEND PROGRESS UI: while a send is held for the Copilot read,
@@ -664,6 +664,7 @@ window.__ModuleLoader__.load({
         const hidden = document.documentElement.classList.contains("dsh-rail-hidden");
         const frame = document.querySelector('[data-slot="root"] > *');
         if (!frame) return;
+        if (frame.hasAttribute("data-sidebar-drawer")) { railOriginalCols = null; return; }
         const cols = frame.style.gridTemplateColumns;
         if (!cols) return;
         const parts = cols.split(/\s+/);
@@ -685,8 +686,11 @@ window.__ModuleLoader__.load({
       if (railColsObserver) return;
       const frame = document.querySelector('[data-slot="root"] > *');
       if (!frame) return;
-      railColsObserver = new MutationObserver(applyRailHiddenCols);
-      railColsObserver.observe(frame, { attributes: true, attributeFilter: ["style"] });
+      railColsObserver = new MutationObserver(function (changes) {
+        if (changes.some(change => change.attributeName === "data-sidebar-drawer")) applySidebarMode();
+        else applyRailHiddenCols();
+      });
+      railColsObserver.observe(frame, { attributes: true, attributeFilter: ["style","data-sidebar-drawer"] });
       applyRailHiddenCols();
     }
 
@@ -742,8 +746,8 @@ window.__ModuleLoader__.load({
 
     function expandCollapsedSidebar() {
       const root = document.querySelector('[data-slot="root"]');
-      if (!root) return;
-      const host = root.querySelector(':scope > * > :first-child [data-slot="sidebar"] > :first-child');
+      if (!root || root.querySelector("[data-sidebar-drawer]")) return;
+      const host = root.querySelector(':scope > * > :has(> [data-slot="sidebar"]) [data-slot="sidebar"] > :first-child');
       const t = root.querySelector('[aria-keyshortcuts="Alt+Meta+B"]');
       if (!t) return;
       const collapsed = (host && /_collapsed\b/.test(String(host.className || ""))) ||
@@ -756,7 +760,9 @@ window.__ModuleLoader__.load({
     function applySidebarMode() {
       if (typeof document === "undefined") return;
       if (!bridgeActive && !vscodeIframeHint()) return;
-      const float = sidebarFloatMode();
+      // The native narrow drawer makes the composer inert while open. It owns
+      // its own toggle and mask, so never expand it on behalf of the wide rail.
+      const float = sidebarFloatMode() && !document.querySelector('[data-slot="root"] [data-sidebar-drawer]');
       const html = document.documentElement;
       html.classList.toggle("dsh-rail-float", float);
       setIframeRailHidden(float);
@@ -800,7 +806,7 @@ window.__ModuleLoader__.load({
         if (target.closest("#" + FLOAT_TOGGLE_ID)) return;
         const root = target.closest('[data-slot="root"]');
         if (!root) return;
-        const panel = root.querySelector(':scope > * > :first-child [data-slot="sidebar"] > :first-child');
+        const panel = root.querySelector(':scope > * > :has(> [data-slot="sidebar"]) [data-slot="sidebar"] > :first-child');
         if (panel && panel.contains(target)) return;
         setFloatPanelOpen(false);
       }, true);
@@ -868,7 +874,7 @@ window.__ModuleLoader__.load({
     // z-index 90/95: above conversation layers (≤70), below every dsh menu,
     // popover and toast (100+) so menus opened from the panel stay on top.
     function floatPanelCss() {
-      const sr = 'html.dsh-rail-float.dsh-float-open [data-slot="root"] > * > :first-child [data-slot="sidebar"] > :first-child';
+      const sr = 'html.dsh-rail-float.dsh-float-open [data-slot="root"] > * > :has(> [data-slot="sidebar"]) [data-slot="sidebar"] > :first-child';
       return [
         sr + " {",
         "  position: fixed !important; top: 42px !important; right: 38px !important; left: auto !important; bottom: auto !important;",
@@ -1756,7 +1762,7 @@ window.__ModuleLoader__.load({
         function postState(extra) {
           // 0.1.82: only the scope-request message has ever reached the extension, so all
           // client-side events (tracked / dropped / request-received / removed) ride on it.
-          const msg = { type: "dshScopeRequest", build: "0.2.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
+          const msg = { type: "dshScopeRequest", build: "2.4.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
           try { Object.assign(msg, extra || {}); } catch (err) { /* noop */ }
           try { window.parent.postMessage(msg, "*"); } catch (err) { /* noop */ }
         }
@@ -2116,7 +2122,7 @@ window.__ModuleLoader__.load({
           }
           return false;
         }
-        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.3.0" }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.4.0" }, "*"); } catch (err) { /* noop */ }
         window.__dshrTracked = function () { return Array.from(trackedRefs.keys()); };
         window.__dshrRemoveChip = function (nm) {
           const name = String(nm || '');
@@ -2325,7 +2331,7 @@ window.__ModuleLoader__.load({
             setTimeout(compactNativeStatsLine, 800);
             applyZoom();
             // Scope is owned by apply()-level listener; ask again in case early posts were dropped.
-            try { window.parent.postMessage({ type: "dshScopeRequest", build: "0.2.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.4.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
             return;
           }
           if (msg.type === "dshChromeState") {
@@ -5240,7 +5246,7 @@ window.__ModuleLoader__.load({
               try { ok = !!(window.__dshrRemoveChip && window.__dshrRemoveChip(nm)); } catch (err) { ok = false; }
               let watch = [];
               try { watch = (window.__dshrTracked && window.__dshrTracked()) || []; } catch (err) { watch = []; }
-              try { window.parent.postMessage({ type: "dshScopeRequest", build: "0.2.0", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
+              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.4.0", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
             });
           }
           if (msg.focusComposer) {
@@ -5249,7 +5255,7 @@ window.__ModuleLoader__.load({
           setVscodeScope(msg.paths, msg.rawPaths);
         }
         window.addEventListener("message", onScopeFromHost);
-        try { window.parent.postMessage({ type: "dshScopeRequest", build: "0.2.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.4.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
         // 0.1.98: no scope polling — the extension pushes dshSetScope on every workspace change,
         // and the initial dshScopeRequest above covers startup hydration.
         const timer = null;
@@ -5343,12 +5349,12 @@ window.__ModuleLoader__.load({
             try {
               if (conversationApi && typeof conversationApi.sendSession === "function" && !conversationApi.__dshrSendWrapped) {
                 const origSendSession = conversationApi.sendSession.bind(conversationApi);
-                conversationApi.sendSession = function (session, text, attachmentIds, mode, signal) {
-                  return annoSendGate(origSendSession, session, text, attachmentIds, mode, signal);
+                conversationApi.sendSession = function (session, text, attachmentIds, mode, signal, ...rest) {
+                  return annoSendGate(origSendSession, session, text, attachmentIds, mode, signal, ...rest);
                 };
                 conversationApi.__dshrSendWrapped = true;
                 try { window.__dshrSendWrapped = true; } catch (err) { /* noop */ }
-                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.1.1)" }, "*"); } catch (err) { /* noop */ }
+                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.4.0)" }, "*"); } catch (err) { /* noop */ }
                 if (!window.__dshrStatClick) {
                   window.__dshrStatClick = true;
                   document.addEventListener("click", annoWatchContextPopover, true);

@@ -30,11 +30,13 @@ test('no local fallback for unknown, mixed or unsafe remote targets', () => {
   assert.throws(() => workspaceHost('ssh-remote', [folder('a'), folder('b')]))
   assert.throws(() => workspaceHost('dev-container', [folder('x')]))
 })
-test('only the verified release is allowed to install a bridge', () => {
+test('only verified releases are allowed to install a bridge', () => {
   assert(runtime.compatible('0.2.2-rc.1', manifest))
-  for (const v of ['0.2.2', '0.2.2-rc.10', '0.3.0-rc.2', 'unknown']) assert(!runtime.compatible(v, manifest))
+  assert.equal(manifest.dsh, '0.3.0-rc.2')
+  assert(runtime.compatible('0.3.0-rc.2', manifest))
+  for (const v of ['0.2.2', '0.2.2-rc.10', '0.3.0-rc.3', 'unknown']) assert(!runtime.compatible(v, manifest))
   assert(runtime.installed(path.resolve(__dirname, '../dsh-review'), manifest))
-  assert.equal(screen({ kind: 'native', version: '0.3.0-rc.2' })[2].includes('install'), false)
+  assert.equal(screen({ kind: 'native', version: '0.3.0-rc.3' })[2].includes('install'), false)
   assert.match(setupHtml('SSH · 3080', { kind: 'missing' }), /安装并启动/)
   assert.doesNotMatch(setupHtml('a<b', { kind: 'error', message: '<img src=x>' }), /<img/)
 })
@@ -81,7 +83,7 @@ function trial(t, version, legacy = false, action = 'connect') {
   return JSON.parse(r.stdout.slice('DSH_REVIEW '.length))
 }
 test('missing CLI waits for consent', (t) => assert.equal(trial(t, null).kind, 'missing'))
-test('incompatible CLI is preserved', (t) => assert.equal(trial(t, '0.3.0-rc.2').kind, 'unsupported'))
+test('incompatible CLI is preserved', (t) => assert.equal(trial(t, '0.3.0-rc.3').kind, 'unsupported'))
 test('orphaned user data blocks an automatic downgrade', (t) =>
   assert.match(trial(t, null, true, 'install').message, /已有 DSH/))
 test('offline package installs once and mismatched bytes fail verification', (t) => {
@@ -119,7 +121,8 @@ test('window endpoint and jobs share one verified connection', async (t) => {
     else process.env.DSH_HOME = original
   })
   const target = http.createServer((req, res) => res.end(req.url))
-  await new Promise((done) => target.listen(0, '127.0.0.1', done))
+  const { privateEndpoint } = await import('../dsh-review/gateway.js')
+  await new Promise((done) => target.listen(privateEndpoint(18224), done))
   t.after(() => target.close())
   const tmp = http.createServer()
   await new Promise((done) => tmp.listen(0, '127.0.0.1', done))
@@ -129,7 +132,8 @@ test('window endpoint and jobs share one verified connection', async (t) => {
     const proxy = startAuthProxy({
       listenPort: port,
       windowPort: port,
-      targetPort: target.address().port,
+      targetPort: 18224,
+      frameId: 'known',
       proof: 'test',
       onListening: resolve,
       onError: reject,

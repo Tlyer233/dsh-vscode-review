@@ -35,7 +35,7 @@ function run(bin, args, timeout = 15000) {
   }
 }
 function compatible(version, bridge) {
-  return !!bridge.dsh && version === bridge.dsh
+  return bridge.supported.includes(version)
 }
 function installed(dir, bridge) {
   try {
@@ -43,7 +43,7 @@ function installed(dir, bridge) {
     const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
     return (
       pkg.version === bridge.version &&
-      pkg.engines?.dsh === bridge.dsh &&
+      pkg.engines?.dsh === bridge.supported.join(' || ') &&
       Object.entries(bridge.files).every(
         ([file, digest]) => hash(fs.readFileSync(path.join(dir, file))) === digest
       )
@@ -179,7 +179,7 @@ function check(port) {
       })
       res.on('end', () =>
         resolve(
-          /dsh web authentication required|__DSH_BOOT__|DeepSeek Harness|__ModuleLoader__/i.test(body)
+          /dsh web authentication required|__DSH_BOOT__|DeepSeek Harness|__ModuleLoader__|dsh-device-pairing|DSH Login/i.test(body)
             ? 'dsh'
             : 'occupied'
         )

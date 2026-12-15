@@ -535,7 +535,7 @@ function readOsClipboardImage() {
 // is shared by two SSH windows behind one forwarded port and used to cross-wire
 // their observers. Stable for the life of the window (not per html build), and
 // `_t` still busts the frame cache on every rewrite.
-const DSH_BOOT_ID = Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
+const DSH_BOOT_ID = crypto.randomBytes(24).toString('hex')
 
 /**
  * @returns {string} stable per-window `_dshVscode` boot id (see DSH_BOOT_ID).
@@ -553,6 +553,8 @@ function dshWebviewHtml(url, opts) {
   const u = String(url || 'http://127.0.0.1:3080')
   const safe = u.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
   const chrome = normalizeChrome((opts && opts.chrome) || iframeChrome)
+  const nonce = crypto.randomBytes(18).toString('hex')
+  const frameOrigin = new URL(u).origin
   const src = safe + (u.indexOf('?') >= 0 ? '&' : '?') + '_dshVscode=' + DSH_BOOT_ID + '&_t=' + Date.now() + '&' + chromeQuery(chrome)
   const overlayKind = opts && opts.overlay
   const deferFrame = overlayKind === 'offline' || overlayKind === 'restarting' || !!(opts && opts.deferFrame)
@@ -560,13 +562,13 @@ function dshWebviewHtml(url, opts) {
   const heading = overlayKind === 'restarting' ? '正在重启 dsh…' : 'dsh 未连接 / 已关闭'
   const blurb = overlayKind === 'restarting'
     ? '进程重启中，就绪后侧栏会自动加载。'
-    : '侧栏未能加载页面。请确认本机 dsh 已启动，再点刷新（由扩展重载侧栏，不依赖快捷键）。'
+    : '请确认工作区机器上的 DSH 服务正在运行，再点击刷新。'
   const frameSrc = deferFrame ? 'about:blank' : src
   return '' +
     '<!DOCTYPE html>' +
     '<html><head><meta charset="UTF-8">' +
-    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; frame-src ' + safe + ' http: https: about:blank; style-src \'unsafe-inline\'; script-src \'unsafe-inline\';">' +
-    '<style>' +
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; frame-src ${frameOrigin} about:blank; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';">` +
+    `<style nonce="${nonce}">` +
     'html, body { width:100%; height:100%; margin:0; padding:0; overflow:hidden; background:var(--vscode-sideBar-background,#1e1e1e); color:var(--vscode-foreground,#ccc); font:13px/1.45 var(--vscode-font-family,system-ui,sans-serif); }' +
     'body { position:relative; display:flex; flex-direction:column; }' +
     'iframe { display:block; flex:1; width:100%; border:0; background:#111; }' +
@@ -586,7 +588,7 @@ function dshWebviewHtml(url, opts) {
     '  <p class="url">' + safe + '</p>' +
     '  <a class="btn" href="command:dshReview.reloadSidebar">刷新</a>' +
     '</div>' +
-    '<script>' +
+    `<script nonce="${nonce}">` +
     '  var vscode = acquireVsCodeApi();' +
     '  var frame = document.getElementById("dsh-frame");' +
     '  var overlay = document.getElementById("overlay");' +
@@ -1203,7 +1205,7 @@ function setupDshBrowser(context, connection) {
         enableScripts: true,
         enableCommandUris: ['dshReview.reloadSidebar'],
       }
-      view.title = 'dsh'
+      view.title = 'DSH Review'
       view.description = ''
 
       view.webview.onDidReceiveMessage((msg) => {

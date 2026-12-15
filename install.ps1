@@ -299,8 +299,9 @@ if ($vsix) {
   Copy-Item (Join-Path $VscodeSrc 'package.json') $dest
   Copy-Item -Recurse (Join-Path $VscodeSrc 'lib') $dest
   Copy-Item -Recurse (Join-Path $VscodeSrc 'bridge') $dest
-  $nm = Join-Path $VscodeSrc 'node_modules'
-  if (Test-Path $nm) { Copy-Item -Recurse $nm $dest } else { Write-Host 'WARNING: no node_modules in source; run npm install in dsh-review-vscode first (heap bridge needs ws)' -ForegroundColor Yellow }
+  Copy-Item (Join-Path $VscodeSrc 'package-lock.json') $dest
+  npm ci --omit=dev --ignore-scripts --no-audit --no-fund --prefix $dest
+  if ($LASTEXITCODE -ne 0) { throw 'npm ci failed' }
   $media = Join-Path $VscodeSrc 'media'
   if (Test-Path $media) { Copy-Item -Recurse $media $dest }
   $scripts = Join-Path $VscodeSrc 'scripts'

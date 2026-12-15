@@ -6,10 +6,11 @@
       "type": "extensionHost",
       "request": "launch",
       "args": [
-        "--extensionDevelopmentPath=${workspaceFolder}",
-        "--enable-proposed-api=dsn.dsh-review-vscode"
+        "--extensionDevelopmentPath=${workspaceFolder}"
       ],
-      "outFiles": ["${workspaceFolder}/extension.js"]
+      "outFiles": [
+        "${workspaceFolder}/extension.js"
+      ]
     }
   ]
 }

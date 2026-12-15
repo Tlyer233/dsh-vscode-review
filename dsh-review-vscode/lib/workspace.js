@@ -3,7 +3,7 @@ const vscode = require('vscode')
 const { connect, workspaceHost, manifest } = require('./connection')
 const { setupHtml, screen } = require('./setup-page')
 const { connectDshJobs } = require('./dsh-jobs')
-const { setFrameBaseUrl, reloadDshWebview, state } = require('./dsh-browser')
+const { setFrameBaseUrl, reloadDshWebview, dshComposerBootId, state } = require('./dsh-browser')
 const legacy = require('./dsh-process')
 const { startAuthProxy } = require('./dsh-auth-proxy')
 
@@ -76,6 +76,7 @@ function installWorkspace(context, log) {
         if (legacyLocal && !selected && !cfg().get('webviewUrl') && target.hostname === '127.0.0.1') {
           const proxy = startAuthProxy({
             targetPort: legacy.dshPort(),
+            frameId: dshComposerBootId(),
             listenPort: Number(cfg().get('authProxyPort') || 3081),
             onListening: () => {
               if (controller !== token) return
@@ -98,6 +99,7 @@ function installWorkspace(context, log) {
       })
       log('工作区 ' + label() + ' · ' + action)
       const r = await connect({
+        frameId: dshComposerBootId(),
         host,
         port,
         action,

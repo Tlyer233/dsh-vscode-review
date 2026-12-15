@@ -1,21 +1,16 @@
 # dsh-review
 
-- **Host**: settings under `$DSH_HOME/review/settings.json` + `/dsh-review/events`, `/dsh-review/jobs`, `/dsh-review/settings`
-- **Client**: VS Code iframe bridge (chips / Shift-drag / clipboard / workbench scope / sidebar layout / file & plan open)
+DSH Review 的 Web 桥接插件。常规安装只需在本机 VS Code 安装 [DSH Review](https://github.com/Tlyer233/dsh-vscode-review#安装)。扩展会为受支持的工作区安装桥接包。
 
-## Install
+插件使用 DSH 的 Web 登录接口，在工作区机器上处理登录。侧栏、文件引用、后台任务和设置通过同一连接工作。设置保存在 `$DSH_HOME/review/settings.json`。
 
-Pack then add (copy, not a source-tree link):
+## 手动维护
 
-```bash
-npm pack ./dsh-review
-dsh plugin --profile web add ./dsh-review-2.2.0.tgz --force
+从仓库根目录构建，并在工作区机器的 Web 配置中安装。
+
+```sh
+node scripts/pack-bridge.cjs
+dsh plugin --profile web add ./dsh-review-vscode/bridge/dsh-review.tgz --force
 ```
 
-Or from the repo root: `./install.sh` / `.\install.ps1`.
-
-### Remove
-
-```bash
-dsh plugin --profile web remove dsh-review
-```
+如需移除，执行 `dsh plugin --profile web remove dsh-review`。

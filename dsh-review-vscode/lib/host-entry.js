@@ -34,6 +34,11 @@ input.once('line', async (line) => {
   try {
     const spec = JSON.parse(line)
     const result = await require('./host-runtime').prepare(spec, (title) => say({ kind: 'progress', title }))
+    if (result.kind === 'ready') {
+      const endpoint = require('./dsh-auth-proxy').endpoint(spec.port,result.data)
+      // DSH starts listening before Cordis finishes mounting the web profile.
+      for (let n=0; n<30 && !fs.existsSync(endpoint); n++) await new Promise(resolve=>setTimeout(resolve,100))
+    }
     if (!['ready', 'native'].includes(result.kind)) {
       say(result)
       finish(0)
@@ -71,6 +76,7 @@ input.once('line', async (line) => {
     }
     require('./dsh-auth-proxy').startAuthProxy({
       targetPort: spec.port,
+      frameId: spec.frameId, data:result.data,
       listenPort: spec.windowPort,
       windowPort: spec.windowPort,
       proof: spec.proof,

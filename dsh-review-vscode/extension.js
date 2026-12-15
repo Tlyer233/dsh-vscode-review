@@ -73,16 +73,11 @@ function activate(context) {
   }
 
   // Element annotation → dsh mirror (Comment on Elements). Gated by
-  // dshReview.annotationToDsh (default on). The CDP driver injects an
+  // dshReview.annotationBridge (opt-in) and DSH settings. The CDP driver injects an
   // event-driven MutationObserver into THIS window's workbench (scoped via the
   // dsh composer webview, so a sibling SSH window is never touched) and mirrors
   // NEW element chips + their comment text into the dsh composer. No polling.
   try {
-    // (2.1.22) ROOT FIX: gate on the dsh 设置 card file, NOT on a VS Code
-    // setting this extension never contributes — getConfiguration() returned
-    // undefined, "undefined !== false" is true, so the CDP driver was injected
-    // into the workbench even with the toggle OFF. Off now means the feature
-    // does not exist: no driver, no observer, no view switching.
     const annoOn = annoFeatureOn()
     if (annoOn) {
       const annoDriver = new AnnoDriver({
@@ -388,6 +383,7 @@ function annoHoverCardVisible() {
 /** (2.1.23) Live values pushed by the dsh client; null until the first push. */
 let pushedReviewSettings = null
 function annoFeatureOn() {
+  if (!vscode.workspace.getConfiguration('dshReview').get('annotationBridge', false)) return false
   // Pushed value wins: the file below may belong to another machine.
   if (pushedReviewSettings) return pushedReviewSettings.annotationToDsh !== false
   try {

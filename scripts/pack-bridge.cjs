@@ -25,7 +25,8 @@ for (const file of manifest.files) {
 const capsule = path.join(dst, 'dsh-review.tgz')
 fs.renameSync(path.join(dst, filename), capsule)
 const index = {
-  dsh: manifest.engines.dsh,
+  dsh: manifest.engines.dsh.split(' || ')[0],
+  supported: manifest.engines.dsh.split(' || '),
   version: manifest.version,
   digest: sha(capsule),
   files: Object.fromEntries(manifest.files.map((f) => [f, sha(path.join(source, f))])),

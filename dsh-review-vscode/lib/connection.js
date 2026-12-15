@@ -102,6 +102,7 @@ function request(port, pathname) {
 }
 async function connect({
   host = '',
+  frameId,
   port = 3080,
   action = 'connect',
   signal,
@@ -181,7 +182,7 @@ async function connect({
         }
       })
       child.stdin.on('error', () => {})
-      child.stdin.write(JSON.stringify({ action, bridge, remote: !!host, port, windowPort, proof }) + '\n')
+      child.stdin.write(JSON.stringify({ action, bridge, frameId, remote: !!host, port, windowPort, proof }) + '\n')
     })
     if (!['ready', 'native'].includes(result.kind)) {
       close()
@@ -199,11 +200,17 @@ async function connect({
         await sleep(240)
       }
       if (!verified) throw Error('工作区连接校验失败，请检查 SSH 的本地转发权限。')
-      let status
-      try {
-        status = JSON.parse(await request(localPort, '/dsh-review/status'))
-      } catch {}
-      if (status?.protocol !== 1 || status?.bridge !== bridge.version) result.kind = 'pending'
+      // During a cold start the login provider may not yet be registered.
+      let ready=false
+      for (let n=0; n<5 && !closed; n++) {
+        try {
+          const status=JSON.parse(await request(localPort,'/dsh-review/status'))
+          ready=status.protocol===1 && status.bridge===bridge.version
+        } catch {}
+        if (ready) break
+        await sleep(350)
+      }
+      if (!ready) result.kind='pending'
     }
     if (closed || (exited && (result.kind !== 'native' || host))) throw Error('工作区连接已断开')
     live = true
