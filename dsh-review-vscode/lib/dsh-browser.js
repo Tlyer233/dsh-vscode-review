@@ -260,12 +260,11 @@ function dshFileToast(title) {
   } catch (e) { /* noop */ }
 }
 
-/** @type {{ dshView: any, dshVisible: boolean, lastScopeNoticeAt: number, lastScopeEmpty: boolean|null, log: (s: string) => void }} */
+/** @type {{ dshView: any, dshVisible: boolean, lastScopeNoticeAt: number, log: (s: string) => void }} */
 const state = {
   dshView: null,
   dshVisible: false,
   lastScopeNoticeAt: 0,
-  lastScopeEmpty: null,
   log: (msg) => { /* set by activate */ void msg },
 }
 
@@ -275,7 +274,7 @@ const CHROME_KEY = 'dshReview.iframeChrome'
 let extensionContext = null
 
 /** @type {{ railSide: 'left' | 'right', railHidden: boolean, zoom: number }} */
-let iframeChrome = { railSide: 'left', railHidden: false, zoom: 1 }
+let iframeChrome = { railSide: 'left', railHidden: true, zoom: 1 }
 
 /**
  * @param {unknown} n
@@ -294,8 +293,8 @@ function clampZoom(n) {
 function normalizeChrome(raw) {
   const src = raw && typeof raw === 'object' ? raw : {}
   return {
-    railSide: src.railSide === 'right' ? 'right' : 'left',
-    railHidden: !!src.railHidden,
+    railSide: 'left',
+    railHidden: true,
     zoom: clampZoom(src.zoom),
   }
 }
@@ -790,7 +789,7 @@ function dshWebviewHtml(url, opts) {
     '    } else if (msg.type === "dshChromeState") {' +
     '      dshChrome = { railSide: msg.railSide === "right" ? "right" : "left", railHidden: !!msg.railHidden, zoom: Number(msg.zoom) || 1 };' +
     '      vscode.postMessage(msg);' +
-    '    } else if (msg.type === "dshViewActive" || msg.type === "dshOpenExternal" || msg.type === "dshOpenFile" || msg.type === "dshOpenPlan" || msg.type === "dshScopeViolation" || msg.type === "dshScopeMissing" || msg.type === "dshScopeEmpty" || msg.type === "dshWorkspaceCreated" || msg.type === "dshScopeDiag" || msg.type === "dshScopeRequest" || msg.type === "dshCopyText" || msg.type === "dshPasteRequest" || msg.type === "dshInsertResult" || msg.type === "dshShowCommands" || msg.type === "dshAnnoDelete" || msg.type === "dshAnnoConsumed" || msg.type === "dshAnnoPrepareReq") {' +
+    '    } else if (msg.type === "dshViewActive" || msg.type === "dshOpenExternal" || msg.type === "dshOpenFile" || msg.type === "dshOpenPlan" || msg.type === "dshScopeViolation" || msg.type === "dshScopeMissing" || msg.type === "dshWorkspaceCreated" || msg.type === "dshScopeRequest" || msg.type === "dshCopyText" || msg.type === "dshPasteRequest" || msg.type === "dshInsertResult" || msg.type === "dshShowCommands" || msg.type === "dshAnnoDelete" || msg.type === "dshAnnoConsumed" || msg.type === "dshAnnoPrepareReq") {' +
     '      vscode.postMessage(msg);' +
     '    } else if (msg.type === "dshReload") {' +
     '      reloadFrame(!!msg.force);' +
@@ -806,6 +805,13 @@ function scopePaths() {
   const paths = []
   const rawPaths = []
   for (const folder of folders) {
+    // A remote URI is a path on the SSH host. The same path can resolve
+    // to a completely different directory on this computer.
+    if (folder.uri.scheme === 'vscode-remote') {
+      paths.push(folder.uri.path)
+      rawPaths.push(folder.uri.path)
+      continue
+    }
     const raw = folder.uri.fsPath
     rawPaths.push(raw)
     try { paths.push(fs.realpathSync.native(raw)) } catch { paths.push(raw) }
@@ -813,33 +819,11 @@ function scopePaths() {
   return { paths, rawPaths }
 }
 
-/**
- * Throttled toast when this VS Code window has no workspace folder.
- * @param {string} [reason]
- */
-function noticeScopeEmpty(reason) {
-  const now = Date.now()
-  if (now - (state.lastScopeNoticeAt || 0) < 2000) return
-  state.lastScopeNoticeAt = now
-  state.log('scope empty notice' + (reason ? ' (' + reason + ')' : ''))
-  void vscode.window.showWarningMessage('当前窗口未打开工作区，无法进入 dsh 工作区')
-}
-
 function postScope(view) {
   if (!view) return
   const scope = scopePaths()
-  const empty = scope.paths.length === 0 && scope.rawPaths.length === 0
-  state.log(
-    '[dsh-scope] postScope count=' + scope.paths.length
-    + ' paths=' + JSON.stringify(scope.paths)
-    + ' raw=' + JSON.stringify(scope.rawPaths),
-  )
-  void view.webview.postMessage({ type: 'dshSetScope', paths: scope.paths, rawPaths: scope.rawPaths })
-  // Toast on transition into empty (closing last folder), not on every hello.
-  if (empty && state.lastScopeEmpty === false) {
-    noticeScopeEmpty('folders-cleared')
-  }
-  state.lastScopeEmpty = empty
+  state.log('[dsh-scope] folders=' + scope.paths.length)
+  void view.webview.postMessage({ type: 'dshSetScope', ...scope })
 }
 
 /**
@@ -1359,20 +1343,6 @@ function setupDshBrowser(context, connection) {
           }
           return
         }
-        if (msg.type === 'dshScopeDiag') {
-          state.log(
-            '[dsh-scope] ' + String(msg.action || '?')
-            + ' build=' + String(msg.build || '?')
-            + ' current=' + String(msg.current || '')
-            + (msg.bound ? ' bound=' + String(msg.bound) : '')
-            + ' scopeCount=' + String(msg.scopeCount ?? '')
-            + ' rawCount=' + String(msg.rawCount ?? '')
-            + ' scopePaths=' + JSON.stringify(msg.scopePaths || [])
-            + ' rawPaths=' + JSON.stringify(msg.rawPaths || [])
-            + (Array.isArray(msg.dshItems) ? ' dshItems=' + JSON.stringify(msg.dshItems) : ''),
-          )
-          return
-        }
         if (msg.type === 'dshOpenExternal') {
           try {
             const parsed = vscode.Uri.parse(String(msg.url || ''))
@@ -1392,16 +1362,11 @@ function setupDshBrowser(context, connection) {
           }
           return
         }
-        // VS Code window has no workspace folder — client forced dsh home.
-        if (msg.type === 'dshScopeEmpty') {
-          noticeScopeEmpty('client')
-          return
-        }
         if (msg.type === 'dshScopeMissing') {
           const now = Date.now()
           if (now - (state.lastScopeNoticeAt || 0) > 4000) {
             state.lastScopeNoticeAt = now
-            void vscode.window.showWarningMessage('该窗口绑定的工作区尚未在 dsh 中创建，已返回 dsh 首页')
+            void vscode.window.showWarningMessage('DSH 无法创建工作区。请检查首个文件夹的路径和访问权限，然后刷新侧栏。')
           }
           return
         }

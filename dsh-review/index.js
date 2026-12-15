@@ -13,21 +13,15 @@ const REVIEW_NS = 'dsh-review'
 /**
  * Minimal schemastery-shaped schema: callable resolver + toJSON for describe().
  * @param {unknown} value
- * @returns {{ fileSend: string, snippetSend: string, sidebarSide: string, sidebarFloat: boolean, jobsTerminal: boolean, scopeFilter: boolean, autoWorkspace: boolean, openFilesInVscode: boolean, annotationToDsh: boolean, annoHeapBridge: boolean }}
+ * @returns {{ fileSend: string, snippetSend: string, jobsTerminal: boolean, openFilesInVscode: boolean, annotationToDsh: boolean, annoHeapBridge: boolean }}
  */
 function reviewConfigSchema(value) {
   const v = value && typeof value === 'object' ? value : {}
   return {
     fileSend: v.fileSend === 'prefixed' ? 'prefixed' : 'path',
     snippetSend: v.snippetSend === 'pointer' ? 'pointer' : 'fence',
-    sidebarSide: v.sidebarSide === 'right' ? 'right' : 'left',
-    sidebarFloat: v.sidebarFloat !== false,
     // Off by default: background-job terminals stay out of VS Code until asked.
     jobsTerminal: v.jobsTerminal === true,
-    // Both on by default: 0.1.43 row filter and 0.1.45 auto-register shipped
-    // as the fixed behaviour; the 0.1.46 toggles only let users opt out.
-    scopeFilter: v.scopeFilter !== false,
-    autoWorkspace: v.autoWorkspace !== false,
     // On by default: in the VS Code workbench the built-in document preview
     // duplicates the editor the user is already looking at.
     openFilesInVscode: v.openFilesInVscode !== false,
@@ -43,11 +37,7 @@ reviewConfigSchema.toJSON = function toJSON() {
     properties: {
       fileSend: { type: 'string', default: 'path' },
       snippetSend: { type: 'string', default: 'fence' },
-      sidebarSide: { type: 'string', default: 'left' },
-      sidebarFloat: { type: 'boolean', default: true },
       jobsTerminal: { type: 'boolean', default: false },
-      scopeFilter: { type: 'boolean', default: true },
-      autoWorkspace: { type: 'boolean', default: true },
       openFilesInVscode: { type: 'boolean', default: true },
       annotationToDsh: { type: 'boolean', default: true },
       annoHeapBridge: { type: 'boolean', default: true },

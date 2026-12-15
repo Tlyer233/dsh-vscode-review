@@ -382,77 +382,66 @@ window.__ModuleLoader__.load({
       }, true);
     })();
 
-    // VSCode workbench scope (reverse watchdog + dock gate + session-list filter).
-    // Extension sends realpath + raw fsPath of every folder in THIS window.
-    // Match = equal or UNDER a folder (0.1.44; ancestor workspaces excluded:
-    // 子窗口不显示父工作区).
-    // Empty list (VS Code opened no folder) = forced no-workbench: clear
-    // any current session and keep clearing if the user tries to open one.
-    let vscodeScopePaths = [];
-    let vscodeScopeRawPaths = [];
-
-    let vscodeScopePullingAt = 0;
-    /** First `dshSetScope` from the extension has arrived (empty list is valid). */
-    let vscodeScopeReceived = false;
-    /** True while a `connectWorkspace` call is in flight (process-wide, not per-path). */
-    let connectInFlight = false;
-    /** Immediate tick hook set by apply(); null until plugin mounts. */
-    let scopeWatchdogTick = null;
-    /** Throttle key for noisy diag actions (no-currentWs). */
-    let scopeDiagSpamAt = 0;
-    /** Dock / UI hooks notified when whitelist changes (module-level setScope). */
-    const scopeChangeListeners = [];
-
-    function normalizeScopePath(p) {
-      return String(p || "").replace(/\/+$/, "");
+    // Keep the canonical and original names paired in VS Code folder order.
+    // Exact paths decide where to start. Descendants affect visibility only.
+    function normalizeScopePath(value) {
+      if (typeof value !== "string" || !value) return "";
+      const windows = /^[a-z]:[\\/]/i.test(value) || value.startsWith("\\\\");
+      const path = windows ? value.replace(/\\/g, "/") : value;
+      const prefix = windows ? (path.startsWith("//") ? "/" : path.slice(0, 2).toLowerCase()) : "";
+      if (!windows && !path.startsWith("/")) return "";
+      const parts = [];
+      for (const part of path.slice(prefix.length).split("/")) {
+        if (!part || part === ".") continue;
+        if (part === "..") parts.pop();
+        else parts.push(part);
+      }
+      return prefix + "/" + parts.join("/");
     }
 
-    /**
-     * Workbench membership. 0.1.44 rule (user: "父可以显示子; 子不能显示父"):
-     * a session workspace belongs to this window only when it EQUALS one of
-     * the window folders or sits UNDER one (descendant). Ancestor workspaces
-     * do NOT count — a VS Code window opened on a subfolder must not show
-     * the parent dsh workspace's sessions/dock (watchdog then forces the
-     * empty home screen). Boundary-aware: "/repo2" is NOT under "/repo".
-     * Affects dock gate + scope watchdog + session-list filter.
-     */
-    function scopePathAllowed(path) {
-      const want = normalizeScopePath(path);
-      if (!want) return false;
-      const hit = function (p) {
-        const s = normalizeScopePath(p);
-        if (!s) return false;
-        return s === want || want.startsWith(s + "/");
+    function windowScope(paths = [], rawPaths = []) {
+      const roots = [];
+      for (let i = 0; i < Math.max(paths.length, rawPaths.length); i++) {
+        const aliases = [...new Set([paths[i], rawPaths[i]].map(normalizeScopePath).filter(Boolean))];
+        if (aliases.length) roots.push(aliases);
+      }
+      function allows(path) {
+        if (!roots.length) return true;
+        const name = normalizeScopePath(path);
+        return roots.some(group => group.some(root =>
+          name === root || name.startsWith(root.endsWith("/") ? root : root + "/")));
+      }
+      function preferred(items) {
+        for (const aliases of roots) {
+          const match = items.find(w => aliases.includes(normalizeScopePath(w.path)));
+          if (match) return match;
+        }
+      }
+      return { key: JSON.stringify(roots), first: roots[0]?.[0], allows, preferred };
+    }
+
+    function visibleWorkspaces(snapshot, scope) {
+      const items = snapshot.items.filter(w => scope.allows(w.path));
+      const ids = new Set(items.flatMap(w => w.sessionIds));
+      return {
+        ...snapshot, items,
+        pinnedSessionIds: (snapshot.pinnedSessionIds || []).filter(id => ids.has(id)),
+        archivedSessionIds: (snapshot.archivedSessionIds || []).filter(id => ids.has(id)),
       };
-      for (const p of vscodeScopePaths) if (hit(p)) return true;
-      for (const p of vscodeScopeRawPaths) if (hit(p)) return true;
-      return false;
     }
 
-    function scopeIsActive() {
-      return vscodeScopePaths.length > 0 || vscodeScopeRawPaths.length > 0;
-    }
-
-    function setVscodeScope(paths, rawPaths) {
-      const nextPaths = Array.isArray(paths) ? paths.filter((p) => typeof p === "string" && p) : [];
-      const nextRaw = Array.isArray(rawPaths) ? rawPaths.filter((p) => typeof p === "string" && p) : [];
-      const first = !vscodeScopeReceived;
-      const same = nextPaths.length === vscodeScopePaths.length
-        && nextRaw.length === vscodeScopeRawPaths.length
-        && nextPaths.every(function (p, i) { return p === vscodeScopePaths[i]; })
-        && nextRaw.every(function (p, i) { return p === vscodeScopeRawPaths[i]; });
-      vscodeScopeReceived = true;
-      if (!first && same) return;
-      vscodeScopePaths = nextPaths;
-      vscodeScopeRawPaths = nextRaw;
-      // Allow an immediate pullback on the next tick (do not wait out old throttle).
-      vscodeScopePullingAt = 0;
-      if (typeof scopeWatchdogTick === "function") {
-        try { scopeWatchdogTick(); } catch (err) { /* noop */ }
+    function latestChat(items, sessions, archived = []) {
+      const excluded = new Set(archived);
+      let best;
+      for (const w of items) {
+        for (const id of w.sessionIds) {
+          const chat = sessions.byId[id];
+          if (!chat || chat.blank || chat.archived || excluded.has(id) ||
+              chat.origin === "subagent" || chat.projectionValues?.subagent) continue;
+          if (!best || chat.updatedAt > best.updatedAt) best = chat;
+        }
       }
-      for (let i = 0; i < scopeChangeListeners.length; i++) {
-        try { scopeChangeListeners[i](); } catch (err) { /* noop */ }
-      }
+      return best?.id;
     }
 
     function postScopeMessage(type, extra) {
@@ -462,29 +451,8 @@ window.__ModuleLoader__.load({
       } catch (err) { /* noop */ }
     }
 
-    /**
-     * Scope diagnosis → VS Code Output + console.
-     * @param {{ action: string, current?: string, bound?: string, dshItems?: string[] }} info
-     */
-    function postScopeDiag(info) {
-      const payload = Object.assign({
-        scopeCount: vscodeScopePaths.length,
-        rawCount: vscodeScopeRawPaths.length,
-        scopePaths: vscodeScopePaths.slice(),
-        rawPaths: vscodeScopeRawPaths.slice(),
-      }, info || {});
-      postScopeMessage("dshScopeDiag", payload);
-    }
-
-    // VS Code iframe chrome:
-    // 1) conversation header is always shown (no toggle button).
-    // 2) dock the rail left or right (the one remaining button).
-    // 3) rail auto-hide on edge hover drives dsh-rail-hidden (kept as-is).
+    // VS Code iframe chrome
     const IFRAME_SIDEBAR_STYLE_ID = "dsh-review-iframe-sidebar";
-    const IFRAME_RAIL_SIDE_BTN_ID = "dsh-review-rail-side";
-    const IFRAME_RAIL_EXPAND_BTN_ID = "dsh-review-rail-expand";
-    const IFRAME_RAIL_SIDE_KEY = "dsh-review-rail-side";
-    const IFRAME_RAIL_HIDDEN_KEY = "dsh-review-rail-hidden";
     const IFRAME_ZOOM_KEY = "dsh-review-zoom";
     let iframeChromeLive = null;
 
@@ -499,42 +467,13 @@ window.__ModuleLoader__.load({
       return Math.min(2, Math.max(0.5, Math.round(x * 10) / 10));
     }
 
-    /**
-     * @description Read last chrome from URL (stamped by the extension) then localStorage.
-     * @returns {{ railSide: "left" | "right", railHidden: boolean, zoom: number }}
-     */
     function readIframeChrome() {
-      // Seed the rail dock side from plugin settings (设置 → 代码审查 → 侧栏位置).
-      let railSide = getReviewSettings().sidebarSide;
-      let railHidden = false;
       let zoom = 1;
-      let sideFromUrl = false;
-      let hiddenFromUrl = false;
-      let zoomFromUrl = false;
       try {
-        const q = new URLSearchParams(String(location.search || ""));
-        const qSide = q.get("_dshRail");
-        const qHidden = q.get("_dshHidden");
-        const qZoom = q.get("_dshZoom");
-        if (qSide === "right" || qSide === "left") { railSide = qSide; sideFromUrl = true; }
-        if (qHidden === "1" || qHidden === "0") { railHidden = qHidden === "1"; hiddenFromUrl = true; }
-        if (qZoom !== null && qZoom !== "") { zoom = clampIframeZoom(qZoom); zoomFromUrl = true; }
-      } catch (err) { /* noop */ }
-      if (!sideFromUrl) {
-        try {
-          if (localStorage.getItem(IFRAME_RAIL_SIDE_KEY) === "right") railSide = "right";
-        } catch (err) { /* noop */ }
-      }
-      if (!hiddenFromUrl) {
-        try { railHidden = localStorage.getItem(IFRAME_RAIL_HIDDEN_KEY) === "1"; } catch (err) { /* noop */ }
-      }
-      if (!zoomFromUrl) {
-        try {
-          const storedZoom = localStorage.getItem(IFRAME_ZOOM_KEY);
-          if (storedZoom !== null && storedZoom !== "") zoom = clampIframeZoom(storedZoom);
-        } catch (err) { /* noop */ }
-      }
-      return { railSide: railSide, railHidden: railHidden, zoom: zoom };
+        const query = new URLSearchParams(location.search);
+        zoom = clampIframeZoom(query.get("_dshZoom") || localStorage.getItem(IFRAME_ZOOM_KEY) || 1);
+      } catch (err) { /* storage disabled */ }
+      return { railSide: "left", railHidden: true, zoom };
     }
 
     function hostScalesFrame() {
@@ -557,12 +496,8 @@ window.__ModuleLoader__.load({
     function persistIframeChrome(patch) {
       if (!inVscodeIframe() && !vscodeIframeHint()) return;
       const next = Object.assign({}, currentIframeChrome(), patch || {});
-      next.railSide = next.railSide === "right" ? "right" : "left";
-      next.railHidden = !!next.railHidden;
       next.zoom = clampIframeZoom(next.zoom);
       iframeChromeLive = next;
-      try { localStorage.setItem(IFRAME_RAIL_SIDE_KEY, next.railSide); } catch (err) { /* noop */ }
-      try { localStorage.setItem(IFRAME_RAIL_HIDDEN_KEY, next.railHidden ? "1" : "0"); } catch (err) { /* noop */ }
       try { localStorage.setItem(IFRAME_ZOOM_KEY, String(next.zoom)); } catch (err) { /* noop */ }
       try {
         window.parent.postMessage({
@@ -598,7 +533,7 @@ window.__ModuleLoader__.load({
 
     /**
      * VS Code sidebar iframe only. Standalone browser tabs stay false so
-     * watchdog / chrome / StatsLine hide never touch them.
+     * workspace filtering / chrome / StatsLine hide never touch them.
      * @returns {boolean}
      */
     function inVscodeIframe() {
@@ -611,127 +546,50 @@ window.__ModuleLoader__.load({
       }
     }
 
-    /**
-     * Dock the collapsed dsh rail on the left or right edge.
-     * @param {"left" | "right"} side
-     */
-    function setIframeRailSide(side) {
-      const right = side === "right";
-      try { document.documentElement.classList.toggle("dsh-rail-right", right); } catch (err) { /* noop */ }
-      persistIframeChrome({ railSide: right ? "right" : "left" });
-      const btn = document.getElementById(IFRAME_RAIL_SIDE_BTN_ID);
-      if (!btn) return;
-      const label = right ? "侧栏改贴左侧" : "侧栏改贴右侧";
-      btn.setAttribute("aria-label", label);
-      btn.title = label;
-      btn.classList.toggle("is-right", right);
+    // DSH renders a fixed-width child even when the rail track is zero.
+    // Preserve the chat and files tracks as React changes the grid on resize.
+    let railColsObserver, railFrame;
+    function observeFrame() {
+      const frame = document.querySelector('[data-slot="root"] > *');
+      if (frame && railFrame === frame) return;
+      railColsObserver?.disconnect();
+      railFrame = frame;
+      if (frame) {
+        railColsObserver = new MutationObserver(syncSidebar);
+        railColsObserver.observe(frame, {
+          attributes: true, attributeFilter: ["style", "data-sidebar-drawer", "data-sidebar-collapsed"],
+        });
+        syncSidebar();
+      } else {
+        railColsObserver = new MutationObserver(observeFrame);
+        railColsObserver.observe(document.body, { childList: true, subtree: true });
+      }
     }
 
-    /**
-     * @description Apply the settings sidebar position immediately. Our save
-     * channel is the plugin's own HTTP route (the rc.2 settings plane has no
-     * provider, so no settings/document-updated event fires); the settings
-     * card calls this right after a successful save, and the settings-card
-     * effect calls it after every scope reload. First iframe load seeds it
-     * via readIframeChrome.
-     */
-    function applyRailSideFromSettings() {
-      try {
-        if (!(bridgeActive || vscodeIframeHint())) return;
-        const side = getReviewSettings().sidebarSide;
-        if (iframeChromeLive && iframeChromeLive.railSide !== side) setIframeRailSide(side);
-        applySidebarMode();
-      } catch (err) { /* noop */ }
-    }
-
-    /**
-     * Hide or show the native 56px icon rail. Uses our CSS, not dsh attributes
-     * (React immediately restores data-sidebar-collapsed).
-     * @param {boolean} hidden
-     */
-    // 0.2.0: zero ONLY the first grid track (sidebar) when hiding, preserving
-    // the third track (rightbar/workspace panel). We watch the frame's inline
-    // style and rewrite only track 1, surviving dsh React re-renders.
-    //
-    // Race-condition safe: we only WRITE when hidden (zero track 1). When
-    // visible, we never restore from a saved value — dsh owns the cols. This
-    // avoids stale restores that blank the sidebar when the workspace panel
-    // opens and dsh re-renders with new cols.
-    let railColsObserver = null;
-    let railOriginalCols = null;
-    function applyRailHiddenCols() {
-      try {
-        const hidden = document.documentElement.classList.contains("dsh-rail-hidden");
-        const frame = document.querySelector('[data-slot="root"] > *');
-        if (!frame) return;
-        if (frame.hasAttribute("data-sidebar-drawer")) { railOriginalCols = null; return; }
-        const cols = frame.style.gridTemplateColumns;
-        if (!cols) return;
-        const parts = cols.split(/\s+/);
-        if (parts.length < 3) return;
-        if (hidden) {
-          if (parts[0] !== "0px") {
-            railOriginalCols = cols;
-            parts[0] = "0px";
-            frame.style.gridTemplateColumns = parts.join(" ");
-          }
-        } else if (railOriginalCols && cols !== railOriginalCols) {
-          // Restore once when un-hiding, then clear so dsh owns cols again.
-          frame.style.gridTemplateColumns = railOriginalCols;
-          railOriginalCols = null;
-        }
-      } catch (err) { /* noop */ }
-    }
-    function installRailColsObserver() {
-      if (railColsObserver) return;
+    function syncSidebar() {
       const frame = document.querySelector('[data-slot="root"] > *');
       if (!frame) return;
-      railColsObserver = new MutationObserver(function (changes) {
-        if (changes.some(change => change.attributeName === "data-sidebar-drawer")) applySidebarMode();
-        else applyRailHiddenCols();
-      });
-      railColsObserver.observe(frame, { attributes: true, attributeFilter: ["style","data-sidebar-drawer"] });
-      applyRailHiddenCols();
+      const cols = frame.style.gridTemplateColumns;
+      const next = cols.replace(/^[\d.]+px\s+/, "0px ");
+      if (next !== cols) frame.style.gridTemplateColumns = next;
+      const open = document.documentElement.classList.contains("dsh-float-open");
+      const drawer = frame.hasAttribute("data-sidebar-drawer");
+      const collapsed = frame.hasAttribute("data-sidebar-collapsed");
+      if ((open && collapsed) || (!open && drawer && !collapsed)) {
+        const toggle = drawer && collapsed ? "[data-sidebar-opener]" : "[data-sidebar-toggle]";
+        frame.querySelector(toggle)?.click();
+      }
     }
 
-    function setIframeRailHidden(hidden) {
-      try { document.documentElement.classList.toggle("dsh-rail-hidden", !!hidden); } catch (err) { /* noop */ }
-      installRailColsObserver();
-      applyRailHiddenCols();
-      persistIframeChrome({ railHidden: !!hidden });
-      const btn = document.getElementById(IFRAME_RAIL_EXPAND_BTN_ID);
-      if (!btn) return;
-      const label = hidden ? "显示侧栏" : "隐藏侧栏";
-      btn.setAttribute("aria-expanded", hidden ? "false" : "true");
-      btn.setAttribute("aria-label", label);
-      btn.title = label;
-      btn.classList.toggle("is-open", !hidden);
-    }
-
-    // Floating session panel (设置 → 代码审查 → 悬浮会话按钮). On: the rail
-    // track stays zeroed and dsh's own expanded sidebar is re-positioned as a
-    // fixed card next to an always-visible corner button (works on every
-    // page, so Plugins / settings always have a way back). Off: the rail is
-    // always shown.
     const FLOAT_TOGGLE_ID = "dsh-review-float-toggle";
-    const FLOAT_OPEN_KEY = "dsh-review-float-open";
     const FLOAT_TOGGLE_SVG = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true">'
       + '<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M5 6h6M5 8.5h6M5 11h3.5"/></svg>';
 
-    // Set by the scope watchdog (it owns the workspace/session lists).
+    // Set by the window controller (it owns the workspace/session lists).
     let jumpToLatestSession = null;
 
-    function sidebarFloatMode() {
-      return getReviewSettings().sidebarFloat;
-    }
-
-    function floatPanelStoredOpen() {
-      try { return localStorage.getItem(FLOAT_OPEN_KEY) === "1"; } catch (err) { return false; }
-    }
-
     function setFloatPanelOpen(open) {
-      try { localStorage.setItem(FLOAT_OPEN_KEY, open ? "1" : "0"); } catch (err) { /* noop */ }
-      try { document.documentElement.classList.toggle("dsh-float-open", !!open); } catch (err) { /* noop */ }
+      document.documentElement.classList.toggle("dsh-float-open", !!open);
       const btn = document.getElementById(FLOAT_TOGGLE_ID);
       if (btn) {
         const label = open ? "收起会话列表" : "展开会话列表";
@@ -740,38 +598,14 @@ window.__ModuleLoader__.load({
         btn.setAttribute("aria-label", label);
         btn.title = label;
       }
-      // A collapsed (icon-rail) sidebar would float as a 56px strip.
-      if (open) expandCollapsedSidebar();
-    }
-
-    function expandCollapsedSidebar() {
-      const root = document.querySelector('[data-slot="root"]');
-      if (!root || root.querySelector("[data-sidebar-drawer]")) return;
-      const host = root.querySelector(':scope > * > :has(> [data-slot="sidebar"]) [data-slot="sidebar"] > :first-child');
-      const t = root.querySelector('[aria-keyshortcuts="Alt+Meta+B"]');
-      if (!t) return;
-      const collapsed = (host && /_collapsed\b/.test(String(host.className || ""))) ||
-        /expand|open/i.test(String(t.getAttribute("aria-label") || ""));
-      if (collapsed) {
-        try { t.click(); } catch (err) { /* noop */ }
-      }
+      syncSidebar();
     }
 
     function applySidebarMode() {
-      if (typeof document === "undefined") return;
-      if (!bridgeActive && !vscodeIframeHint()) return;
-      // The native narrow drawer makes the composer inert while open. It owns
-      // its own toggle and mask, so never expand it on behalf of the wide rail.
-      const float = sidebarFloatMode() && !document.querySelector('[data-slot="root"] [data-sidebar-drawer]');
+      if (!vscodeIframeHint()) return;
       const html = document.documentElement;
-      html.classList.toggle("dsh-rail-float", float);
-      setIframeRailHidden(float);
+      html.classList.add("dsh-rail-float");
       let btn = document.getElementById(FLOAT_TOGGLE_ID);
-      if (!float) {
-        if (btn && btn.parentNode) btn.parentNode.removeChild(btn);
-        html.classList.remove("dsh-float-open");
-        return;
-      }
       if (!btn) {
         btn = document.createElement("button");
         btn.id = FLOAT_TOGGLE_ID;
@@ -788,8 +622,8 @@ window.__ModuleLoader__.load({
         try { document.body.appendChild(btn); } catch (err) { /* noop */ }
       }
       installFloatOutsideClose();
-      expandCollapsedSidebar();
-      setFloatPanelOpen(floatPanelStoredOpen());
+      observeFrame();
+      setFloatPanelOpen(html.classList.contains("dsh-float-open"));
     }
 
     let floatOutsideCloseInstalled = false;
@@ -798,6 +632,12 @@ window.__ModuleLoader__.load({
     function installFloatOutsideClose() {
       if (floatOutsideCloseInstalled) return;
       floatOutsideCloseInstalled = true;
+      document.addEventListener("keydown", event => {
+        if (event.key === "Escape" && document.documentElement.classList.contains("dsh-float-open")) {
+          setFloatPanelOpen(false);
+          document.getElementById(FLOAT_TOGGLE_ID)?.focus();
+        }
+      }, true);
       document.addEventListener("pointerdown", function (event) {
         const html = document.documentElement;
         if (!html.classList.contains("dsh-rail-float") || !html.classList.contains("dsh-float-open")) return;
@@ -836,23 +676,7 @@ window.__ModuleLoader__.load({
         "html.dsh-vscode-iframe .uV2eYG_root {",
         "  padding: 0 8px 4px !important;",
         "}",
-        // The host's own header stays untouched: title row plus the view tabs on
-        // their own row. Both one-line attempts (a hover overlay over the title
-        // row, then an in-flow third grid track) cost more than the height they
-        // saved — the overlay ate clicks on the header actions, and a narrow
-        // third track made the host fold the tabs into its overflow menu.
-        // 0.2.0: sidebar track zeroing is done in JS (applyRailHiddenCols)
-        // to preserve the rightbar/workspace track. No CSS grid override here.
-        // Right dock: RTL flips the first (sidebar) track to the right edge.
-        // dsh drops data-sidebar-collapsed once the sidebar expands, so the
-        // frame is also hooked through its stable root slot — otherwise the
-        // expanded panel snaps back to the left.
-        "html.dsh-vscode-iframe.dsh-rail-right [data-sidebar-collapsed], html.dsh-vscode-iframe.dsh-rail-right [data-details-collapsed], html.dsh-vscode-iframe.dsh-rail-right [data-slot=\"root\"] > * {",
-        "  direction: rtl;",
-        "}",
-        "html.dsh-vscode-iframe.dsh-rail-right [data-sidebar-collapsed] > *, html.dsh-vscode-iframe.dsh-rail-right [data-details-collapsed] > *, html.dsh-vscode-iframe.dsh-rail-right [data-slot=\"root\"] > * > * {",
-        "  direction: ltr;",
-        "}",
+        "html.dsh-vscode-iframe .dshr-rowHidden { display: none !important; }",
       ].concat(floatPanelCss()).join("\n");
       let tag = document.getElementById(IFRAME_SIDEBAR_STYLE_ID);
       if (!tag) {
@@ -861,12 +685,6 @@ window.__ModuleLoader__.load({
         try { document.head.appendChild(tag); } catch (err) { /* noop */ }
       }
       tag.textContent = css;
-      ["dsh-my-plugin-rail-hit", "dsh-review-header-toggle", "dsh-review-rail-expand", IFRAME_RAIL_SIDE_BTN_ID].forEach(function (oldId) {
-        const oldEl = document.getElementById(oldId);
-        if (oldEl && oldEl.parentNode) oldEl.parentNode.removeChild(oldEl);
-      });
-      const chrome = currentIframeChrome();
-      setIframeRailSide(chrome.railSide);
       applySidebarMode();
       compactNativeStatsLine();
     }
@@ -874,25 +692,28 @@ window.__ModuleLoader__.load({
     // z-index 90/95: above conversation layers (≤70), below every dsh menu,
     // popover and toast (100+) so menus opened from the panel stay on top.
     function floatPanelCss() {
-      const sr = 'html.dsh-rail-float.dsh-float-open [data-slot="root"] > * > :has(> [data-slot="sidebar"]) [data-slot="sidebar"] > :first-child';
+      const root = 'html.dsh-rail-float [data-slot="root"]';
+      const col = ' [data-slot="root"] > * > :has(> [data-slot="sidebar"])';
+      const sr = 'html.dsh-rail-float.dsh-float-open' + col + ' [data-slot="sidebar"] > :first-child';
       return [
+        'html.dsh-rail-float:not(.dsh-float-open)' + col + ' { display: none !important; }',
+        'html.dsh-rail-float.dsh-float-open' + col + ' { width: 0 !important; min-width: 0 !important; overflow: visible !important; transform: none !important; z-index: 90 !important; }',
+        root + ' [data-sidebar-toggle], ' + root + ' [data-sidebar-opener], ' + root + ' [data-sidebar-mask], ' + root + ' [aria-keyshortcuts="Alt+Meta+B"], ' + root + ' [aria-keyshortcuts="Alt+Ctrl+B"] { display: none !important; }',
         sr + " {",
         "  position: fixed !important; top: 42px !important; right: 38px !important; left: auto !important; bottom: auto !important;",
         // Reserve 38px for the toggle and at least 8px at the opposite edge.
-        "  box-sizing: border-box !important; min-width: 0 !important; width: min(280px, calc(100vw - 46px)) !important; height: auto !important; max-height: min(78vh, calc(100vh - 54px)) !important;",
+        "  box-sizing: border-box !important; min-width: 0 !important; width: min(280px, calc(100vw - 46px)) !important; height: min(640px, 80vh, calc(100vh - 54px)) !important;",
         "  z-index: 90 !important; direction: ltr !important; overflow: hidden !important; border-radius: 12px !important;",
         "  background: var(--dsh-color-surface-elevated, var(--dsh-color-surface, var(--dsw-alias-bg-layer-3, Canvas))) !important;",
         "  border: 1px solid var(--dsh-color-border, rgba(255,255,255,0.10)) !important;",
         "  box-shadow: 0 16px 40px rgba(0,0,0,0.45), 0 2px 8px rgba(0,0,0,0.30) !important;",
         "  transform-origin: top right; animation: dshr-float-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);",
         "}",
-        // Fit-content height: every flex level down to the list may shrink,
-        // so the footer sits right under the list and only the list scrolls.
-        sr + ' [class*="_regionArea"] { display: flex !important; flex-direction: column !important; }',
-        sr + ' [class*="_regionArea"], ' + sr + ' [class*="_regionArea"] > * > *, ' + sr + ' [class*="_listArea"] { flex: 0 1 auto !important; min-height: 0 !important; }',
-        sr + ' [class*="_listArea"] > * { flex: 0 1 auto !important; min-height: 0 !important; display: flex !important; flex-direction: column !important; }',
-        sr + ' [data-dsh-claude-part="list"], ' + sr + ' [class*="_listArea"] > * > [class*="_list"] { flex: 0 1 auto !important; min-height: 0 !important; overflow-y: auto !important; overscroll-behavior: contain; }',
-        sr + ' [aria-keyshortcuts="Alt+Meta+B"] { display: none !important; }',
+        // rc.2 has two flex:1 1 0% scroll containers. Give the panel a
+        // definite height and let DSH scroll its own workspace and chat rows.
+        'html.dshr-scoped [data-slot="sidebar"] :is([aria-label="Add workspace"],[aria-label="添加工作区"]) { display: none !important; }',
+        'html.dshr-scoped [role="menu"]:has([data-icon*="folder-close"]) > [class*="_footer"]:has([data-icon*="plus-outline"]) { display: none !important; }',
+        root + ' > * > [data-side="sidebar"] { display: none !important; }',
         "@keyframes dshr-float-in { from { opacity: 0; transform: translateY(-4px) scale(0.98); } to { opacity: 1; transform: none; } }",
         "#" + FLOAT_TOGGLE_ID + " {",
         "  position: fixed; top: 42px; right: 6px; z-index: 95; width: 26px; height: 26px; padding: 0; margin: 0;",
@@ -973,13 +794,13 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * @returns {{ fileSend: string, snippetSend: string, sidebarSide: string, sidebarFloat: boolean, jobsTerminal: boolean, scopeFilter: boolean, autoWorkspace: boolean, openFilesInVscode: boolean, annotationToDsh: boolean, annoHeapBridge: boolean }}
+     * @returns {{ fileSend: string, snippetSend: string, jobsTerminal: boolean, openFilesInVscode: boolean, annotationToDsh: boolean, annoHeapBridge: boolean }}
      * @description Live 设置 → 插件配置 values; defaults if the scope is not ready.
      */
     function getReviewSettings() {
       // Default to pointer: matches the user's persisted yaml choice; fence
       // is only used when the live scope explicitly says fence.
-      const d = { fileSend: "path", snippetSend: "pointer", sidebarSide: "left", sidebarFloat: true, jobsTerminal: false, scopeFilter: true, autoWorkspace: true, openFilesInVscode: true, annotationToDsh: true, annoHeapBridge: true };
+      const d = { fileSend: "path", snippetSend: "pointer", jobsTerminal: false, openFilesInVscode: true, annotationToDsh: true, annoHeapBridge: true };
       if (!reviewSettingsScope || typeof reviewSettingsScope.getSnapshot !== "function") return d;
       const snap = reviewSettingsScope.getSnapshot();
       const val = snap && snap.value;
@@ -991,11 +812,7 @@ window.__ModuleLoader__.load({
       return {
         fileSend: v.fileSend === "prefixed" ? "prefixed" : "path",
         snippetSend: v.snippetSend === "pointer" ? "pointer" : "fence",
-        sidebarSide: v.sidebarSide === "right" ? "right" : "left",
-        sidebarFloat: v.sidebarFloat !== false,
         jobsTerminal: v.jobsTerminal === true,
-        scopeFilter: v.scopeFilter !== false,
-        autoWorkspace: v.autoWorkspace !== false,
         openFilesInVscode: v.openFilesInVscode !== false,
         annotationToDsh: v.annotationToDsh !== false,
         annoHeapBridge: v.annoHeapBridge !== false,
@@ -1763,7 +1580,7 @@ window.__ModuleLoader__.load({
         function postState(extra) {
           // 0.1.82: only the scope-request message has ever reached the extension, so all
           // client-side events (tracked / dropped / request-received / removed) ride on it.
-          const msg = { type: "dshScopeRequest", build: "2.4.1", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
+          const msg = { type: "dshScopeRequest", build: "2.5.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
           try { Object.assign(msg, extra || {}); } catch (err) { /* noop */ }
           try { window.parent.postMessage(msg, "*"); } catch (err) { /* noop */ }
         }
@@ -2123,7 +1940,7 @@ window.__ModuleLoader__.load({
           }
           return false;
         }
-        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.4.1" }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.5.0" }, "*"); } catch (err) { /* noop */ }
         window.__dshrTracked = function () { return Array.from(trackedRefs.keys()); };
         window.__dshrRemoveChip = function (nm) {
           const name = String(nm || '');
@@ -2332,11 +2149,10 @@ window.__ModuleLoader__.load({
             setTimeout(compactNativeStatsLine, 800);
             applyZoom();
             // Scope is owned by apply()-level listener; ask again in case early posts were dropped.
-            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.4.1", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
             return;
           }
           if (msg.type === "dshChromeState") {
-            if (msg.railSide === "left" || msg.railSide === "right") setIframeRailSide(msg.railSide);
             if (msg.zoom !== undefined && msg.zoom !== null) {
               zoom = clampIframeZoom(msg.zoom);
               applyZoom();
@@ -3214,9 +3030,9 @@ window.__ModuleLoader__.load({
         sctx.effect(function () {
           const remote = sctx.remote;
           const off = remote && typeof remote.$on === "function"
-            ? remote.$on("settings/document-updated", function () { reviewScope.reload().then(applyRailSideFromSettings); })
+            ? remote.$on("settings/document-updated", function () { reviewScope.reload(); })
             : null;
-          reviewScope.reload().then(applyRailSideFromSettings);
+          reviewScope.reload();
           return function () { if (typeof off === "function") off(); };
         });
         ensureReviewCardCss();
@@ -3228,11 +3044,7 @@ window.__ModuleLoader__.load({
           const [open, setOpen] = useState(!!(props && props.page));
           const [draftFileSend, setDraftFileSend] = useState(null);
           const [draftSnippetSend, setDraftSnippetSend] = useState(null);
-          const [draftSidebarSide, setDraftSidebarSide] = useState(null);
-          const [draftSidebarFloat, setDraftSidebarFloat] = useState(null);
           const [draftJobsTerminal, setDraftJobsTerminal] = useState(null);
-          const [draftScopeFilter, setDraftScopeFilter] = useState(null);
-          const [draftAutoWorkspace, setDraftAutoWorkspace] = useState(null);
           const [draftOpenFilesVs, setDraftOpenFilesVs] = useState(null);
           const [draftAnnotationToDsh, setDraftAnnotationToDsh] = useState(null);
           const [draftAnnoHeapBridge, setDraftAnnoHeapBridge] = useState(null);
@@ -3241,31 +3053,19 @@ window.__ModuleLoader__.load({
           const live = getReviewSettings();
           const liveFileSend = live.fileSend;
           const liveSnippetSend = live.snippetSend;
-          const liveSidebarSide = live.sidebarSide;
-          const liveSidebarFloat = live.sidebarFloat;
           const liveJobsTerminal = live.jobsTerminal;
-          const liveScopeFilter = live.scopeFilter;
-          const liveAutoWorkspace = live.autoWorkspace;
           const liveOpenFilesVs = live.openFilesInVscode;
           const liveAnnotationToDsh = live.annotationToDsh;
           const liveAnnoHeapBridge = live.annoHeapBridge;
           const shownFileSend = draftFileSend == null ? liveFileSend : draftFileSend;
           const shownSnippetSend = draftSnippetSend == null ? liveSnippetSend : draftSnippetSend;
-          const shownSidebarSide = draftSidebarSide == null ? liveSidebarSide : draftSidebarSide;
-          const shownSidebarFloat = draftSidebarFloat == null ? liveSidebarFloat : draftSidebarFloat;
           const shownJobsTerminal = draftJobsTerminal == null ? liveJobsTerminal : draftJobsTerminal;
-          const shownScopeFilter = draftScopeFilter == null ? liveScopeFilter : draftScopeFilter;
-          const shownAutoWorkspace = draftAutoWorkspace == null ? liveAutoWorkspace : draftAutoWorkspace;
           const shownOpenFilesVs = draftOpenFilesVs == null ? liveOpenFilesVs : draftOpenFilesVs;
           const shownAnnotationToDsh = draftAnnotationToDsh == null ? liveAnnotationToDsh : draftAnnotationToDsh;
           const shownAnnoHeapBridge = draftAnnoHeapBridge == null ? liveAnnoHeapBridge : draftAnnoHeapBridge;
           const dirty = shownFileSend !== liveFileSend
             || shownSnippetSend !== liveSnippetSend
-            || shownSidebarSide !== liveSidebarSide
-            || shownSidebarFloat !== liveSidebarFloat
             || shownJobsTerminal !== liveJobsTerminal
-            || shownScopeFilter !== liveScopeFilter
-            || shownAutoWorkspace !== liveAutoWorkspace
             || shownOpenFilesVs !== liveOpenFilesVs
             || shownAnnotationToDsh !== liveAnnotationToDsh
             || shownAnnoHeapBridge !== liveAnnoHeapBridge;
@@ -3275,27 +3075,19 @@ window.__ModuleLoader__.load({
           useEffect(function () {
             setDraftFileSend(null);
             setDraftSnippetSend(null);
-            setDraftSidebarSide(null);
-            setDraftSidebarFloat(null);
             setDraftJobsTerminal(null);
-            setDraftScopeFilter(null);
-            setDraftAutoWorkspace(null);
             setDraftOpenFilesVs(null);
             setDraftAnnotationToDsh(null);
             setDraftAnnoHeapBridge(null);
             setFailed(false);
-          }, [liveFileSend, liveSnippetSend, liveSidebarSide, liveSidebarFloat, liveJobsTerminal, liveScopeFilter, liveAutoWorkspace, liveOpenFilesVs, liveAnnotationToDsh, liveAnnoHeapBridge]);
+          }, [liveFileSend, liveSnippetSend, liveJobsTerminal, liveOpenFilesVs, liveAnnotationToDsh, liveAnnoHeapBridge]);
 
           if (!available) return null;
 
           function discardDraft() {
             setDraftFileSend(null);
             setDraftSnippetSend(null);
-            setDraftSidebarSide(null);
-            setDraftSidebarFloat(null);
             setDraftJobsTerminal(null);
-            setDraftScopeFilter(null);
-            setDraftAutoWorkspace(null);
             setDraftOpenFilesVs(null);
             setDraftAnnotationToDsh(null);
             setDraftAnnoHeapBridge(null);
@@ -3315,20 +3107,8 @@ window.__ModuleLoader__.load({
             if (shownSnippetSend !== liveSnippetSend) {
               chain = chain.then(function () { return reviewScope.set("snippetSend", shownSnippetSend); });
             }
-            if (shownSidebarSide !== liveSidebarSide) {
-              chain = chain.then(function () { return reviewScope.set("sidebarSide", shownSidebarSide); });
-            }
-            if (shownSidebarFloat !== liveSidebarFloat) {
-              chain = chain.then(function () { return reviewScope.set("sidebarFloat", shownSidebarFloat); });
-            }
             if (shownJobsTerminal !== liveJobsTerminal) {
               chain = chain.then(function () { return reviewScope.set("jobsTerminal", shownJobsTerminal); });
-            }
-            if (shownScopeFilter !== liveScopeFilter) {
-              chain = chain.then(function () { return reviewScope.set("scopeFilter", shownScopeFilter); });
-            }
-            if (shownAutoWorkspace !== liveAutoWorkspace) {
-              chain = chain.then(function () { return reviewScope.set("autoWorkspace", shownAutoWorkspace); });
             }
             if (shownOpenFilesVs !== liveOpenFilesVs) {
               chain = chain.then(function () { return reviewScope.set("openFilesInVscode", shownOpenFilesVs); });
@@ -3340,7 +3120,7 @@ window.__ModuleLoader__.load({
               chain = chain.then(function () { return reviewScope.set("annoHeapBridge", shownAnnoHeapBridge); });
             }
             chain.then(
-              function () { setSaving(false); discardDraft(); applyRailSideFromSettings(); },
+              function () { setSaving(false); discardDraft(); },
               function () { setSaving(false); setFailed(true); },
             );
           }
@@ -3402,10 +3182,8 @@ window.__ModuleLoader__.load({
                   h("select", {
                     id: "dshr-rail-side",
                     className: "dshr-select",
-                    value: shownSidebarSide,
                     disabled: !writable || saving,
                     onChange: function (e) {
-                      setDraftSidebarSide(e.target.value);
                       setFailed(false);
                     },
                   },
@@ -3419,10 +3197,8 @@ window.__ModuleLoader__.load({
                 h("input", {
                   id: "dshr-sidebar-float",
                   type: "checkbox",
-                  checked: shownSidebarFloat,
                   disabled: !writable || saving,
                   onChange: function (e) {
-                    setDraftSidebarFloat(!!e.target.checked);
                     setFailed(false);
                   },
                 }),
@@ -3451,10 +3227,8 @@ window.__ModuleLoader__.load({
                 h("input", {
                   id: "dshr-scope-filter",
                   type: "checkbox",
-                  checked: shownScopeFilter,
                   disabled: !writable || saving,
                   onChange: function (e) {
-                    setDraftScopeFilter(!!e.target.checked);
                     setFailed(false);
                   },
                 }),
@@ -3467,10 +3241,8 @@ window.__ModuleLoader__.load({
                 h("input", {
                   id: "dshr-auto-workspace",
                   type: "checkbox",
-                  checked: shownAutoWorkspace,
                   disabled: !writable || saving,
                   onChange: function (e) {
-                    setDraftAutoWorkspace(!!e.target.checked);
                     setFailed(false);
                   },
                 }),
@@ -3704,14 +3476,6 @@ window.__ModuleLoader__.load({
           if (!target || !target.closest) return;
           const btn = target.closest('[data-sidebar-right-expand]');
           if (!btn) return;
-          // 0.2.0: let dsh handle the sidebar collapse naturally when the
-          // rightbar opens. Auto-hide will hide the rail after mouse leaves.
-          // Only re-apply hidden if it was already hidden (dsh may expand it).
-          const wasHidden = document.documentElement.classList.contains("dsh-rail-hidden");
-          if (wasHidden) {
-            setTimeout(function () { setIframeRailHidden(true); }, 50);
-            setTimeout(function () { setIframeRailHidden(true); }, 300);
-          }
           setTimeout(function () {
             const rightbarCol = document.querySelector('[data-rightbar-col]');
             const w = rightbarCol ? rightbarCol.getBoundingClientRect().width : 0;
@@ -3723,739 +3487,199 @@ window.__ModuleLoader__.load({
           }, 250);
         } catch (err) { /* noop */ }
       }, true);
-      // Reverse workbench watchdog:
-      // 1) VS Code has no folder open → force dsh home (no session) forever.
-      // 2) Matching whitelist workspace → open the latest real session once
-      //    (any whitelist workbench). Later user-opened chats are left alone.
-      // 3) No matching workspace → new blank session (when a dsh row exists).
-      // 4) Current session workbench ∉ whitelist → pull back to latest / new.
-      const uiWorkspace = (typeof ctx.uiWorkspace === "object" && ctx.uiWorkspace) || null;
-
-      /**
-       * @param {object} ssnap sessions.list.getSnapshot()
-       * @returns {string|undefined}
-       * @description Current session: .current pre-0.1.6; mainView retention from 0.1.6 on.
-       */
-      function currentSessionOf(ssnap) {
-        if (ssnap && typeof ssnap.current === "string" && ssnap.current) return ssnap.current;
-        const byId = (ssnap && ssnap.byId) || {};
-        for (const id of Object.keys(byId)) {
-          const s = byId[id];
-          if (s && s.retainedBy && (s.retainedBy.mainView ?? 0) > 0) return id;
-        }
-        return undefined;
+      const { uiWorkspace, workspaces, sessions } = ctx;
+      let scope = windowScope();
+      function currentSessionOf(snapshot) {
+        return uiWorkspace?.mainReference?.sessionId || snapshot.current ||
+          Object.keys(snapshot.byId).find(id => snapshot.byId[id].retainedBy?.mainView > 0);
       }
 
-      /**
-       * @param {string} sessionId
-       * @returns {boolean}
-       * @description Open a session: uiWorkspace (0.1.6+) or sessions.open (older).
-       */
-      function openSessionCompat(sessionId) {
-        if (uiWorkspace && typeof uiWorkspace.openSession === "function") {
-          uiWorkspace.openSession(sessionId);
-          return true;
+      // Project client-side snapshots in this iframe. Never edit the host's
+      // workspace list, pins, saved sessions or another window's view.
+      function installWindowScope() {
+        const cleanup = [];
+        function wrap(owner, name, make) {
+          const original = owner?.[name];
+          if (typeof original !== "function") return;
+          const wrapped = make(original.bind(owner));
+          owner[name] = wrapped;
+          cleanup.push(() => { if (owner[name] === wrapped) owner[name] = original; });
         }
-        if (typeof sessions.open === "function") {
-          sessions.open(sessionId);
-          return true;
-        }
-        return false;
-      }
-
-      /**
-       * @param {string} workspaceId
-       * @returns {Promise<string>|null}
-       * @description Connect a workspace: uiWorkspace (0.1.6+) or workspaces (older).
-       */
-      function connectWorkspaceCompat(workspaceId) {
-        if (uiWorkspace && typeof uiWorkspace.connectWorkspace === "function") {
-          return uiWorkspace.connectWorkspace(workspaceId);
-        }
-        if (typeof workspaces.connectWorkspace === "function") {
-          return workspaces.connectWorkspace(workspaceId);
-        }
-        return null;
-      }
-
-      function findBoundWorkspace(items) {
-        for (const want of vscodeScopePaths.concat(vscodeScopeRawPaths)) {
-          const hit = items.find((w) => w && normalizeScopePath(w.path) === normalizeScopePath(want));
-          if (hit) return hit;
-        }
-        return null;
-      }
-
-      /**
-       * @description dsh workspaces whose path is in the VS Code folder whitelist.
-       * @param {object[]} items
-       * @returns {object[]}
-       */
-      function matchingWorkspaces(items) {
-        const out = [];
-        for (let i = 0; i < items.length; i++) {
-          const w = items[i];
-          if (w && scopePathAllowed(w.path)) out.push(w);
-        }
-        return out;
-      }
-
-      /**
-       * @param {object} summary
-       * @returns {boolean}
-       * @description Non-blank, non-subagent chat we should land on.
-       */
-      function isRealSession(summary) {
-        if (!summary || summary.blank) return false;
-        return !isSubagentSession(summary);
-      }
-
-      // Forks also carry parentId, so parentId alone must not exclude them.
-      function isSubagentSession(summary) {
-        if (summary.origin === "subagent") return true;
-        const pv = summary.projectionValues;
-        if (pv && pv.subagent) return true;
-        const id = String(summary.id || summary.sessionId || "");
-        return !!(summary.parentId || summary.parentSessionId) && id.indexOf("session-") !== 0;
-      }
-
-      function latestBoundSession(workspace, byId) {
-        let best = null;
-        let bestAt = -Infinity;
-        for (const id of Array.isArray(workspace.sessionIds) ? workspace.sessionIds : []) {
-          const summary = byId[id];
-          if (!isRealSession(summary)) continue;
-          const at = typeof summary.updatedAt === "number" ? summary.updatedAt : 0;
-          if (best === null || at > bestAt) { best = id; bestAt = at; }
-        }
-        return best;
-      }
-
-      /**
-       * @description Newest real chat among every whitelist workspace.
-       * @param {object[]} items
-       * @param {object} byId
-       * @returns {string | null}
-       */
-      function latestWhitelistedSession(items, byId) {
-        let best = null;
-        let bestAt = -Infinity;
-        const matches = matchingWorkspaces(items);
-        for (let i = 0; i < matches.length; i++) {
-          const id = latestBoundSession(matches[i], byId);
-          if (!id) continue;
-          const summary = byId[id];
-          const at = summary && typeof summary.updatedAt === "number" ? summary.updatedAt : 0;
-          if (best === null || at > bestAt) { best = id; bestAt = at; }
-        }
-        return best;
-      }
-
-      /**
-       * @param {object[]} items
-       * @returns {string[]}
-       * @description Session ids listed on whitelist workspace rows (may lack byId yet).
-       */
-      function whitelistSessionIds(items) {
-        const out = [];
-        const matches = matchingWorkspaces(items);
-        for (let i = 0; i < matches.length; i++) {
-          const ids = Array.isArray(matches[i].sessionIds) ? matches[i].sessionIds : [];
-          for (let j = 0; j < ids.length; j++) {
-            if (ids[j]) out.push(ids[j]);
+        const readWorkspaces = workspaces.list.getSnapshot.bind(workspaces.list);
+        const readSessions = sessions.list.getSnapshot.bind(sessions.list);
+        let lastRaw, lastScope, visible, allowed;
+        function view() {
+          const raw = readWorkspaces();
+          if (!scope.first) return raw;
+          if (lastRaw !== raw || lastScope !== scope) {
+            lastRaw = raw;
+            lastScope = scope;
+            visible = visibleWorkspaces(raw, scope);
+            allowed = new Set(visible.items.flatMap(w => w.sessionIds));
           }
+          return visible;
         }
-        return out;
-      }
-
-      /**
-       * @param {object[]} items
-       * @param {object} byId
-       * @returns {boolean}
-       * @description True when a listed id has not hydrated into sessions.list yet.
-       */
-      function whitelistHasUnresolvedIds(items, byId) {
-        const ids = whitelistSessionIds(items);
-        for (let i = 0; i < ids.length; i++) {
-          if (!byId[ids[i]]) return true;
+        function canOpen(id, snapshot = readSessions()) {
+          if (!scope.first) return true;
+          view();
+          const chat = snapshot.byId[id];
+          return allowed.has(id) || !!(chat?.origin === "subagent" && allowed.has(chat.parentId));
         }
-        return false;
-      }
-
-      /**
-       * @param {object[]} items
-       * @param {object} byId
-       * @returns {string | null}
-       * @description Newest listed id even if blank — never create a second empty chat.
-       */
-      function latestAnyWhitelistedSession(items, byId) {
-        let best = null;
-        let bestAt = -Infinity;
-        const ids = whitelistSessionIds(items);
-        for (let i = 0; i < ids.length; i++) {
-          const id = ids[i];
-          const summary = byId[id];
-          const at = summary && typeof summary.updatedAt === "number" ? summary.updatedAt : 0;
-          if (best === null || at >= bestAt) { best = id; bestAt = at; }
-        }
-        return best;
-      }
-
-      // wbPath → session id we already default-opened (or a real chat the user is in).
-      const preferredLatestOpened = Object.create(null);
-      let landDone = false;
-      // 0.1.49 one-shot re-land: dsh can drop the blank session it restored
-      // between restore and mount (first-open logs: current=session-97aaa110
-      // → welcome screen). landDone then latched and the window never landed
-      // again until a manual reload. Retry exactly once, and only while this
-      // window's own workspaces hold no real (non-blank) chat — so "user
-      // closed their session → stay home" still holds in normal windows.
-      let landRetryUsed = false;
-      /** Bumped when we open an existing chat so an in-flight connectWorkspace is ignored. */
-      let connectGeneration = 0;
-      /** First time we started waiting for session list hydrate on this iframe. */
-      let hydrateWaitSince = 0;
-      const HYDRATE_WAIT_MS = 8000;
-      let waitHydrateLogged = false;
-
-      /**
-       * @param {object} sessions
-       * @param {string} sessionId
-       * @param {string} matchPath
-       * @returns {boolean}
-       * @description Open an existing id and cancel any in-flight blank connect.
-       */
-      function openKnownSession(sessions, sessionId, matchPath) {
-        landDone = true;
-        connectGeneration += 1;
-        hydrateWaitSince = 0;
-        try {
-          if (!openSessionCompat(sessionId)) throw new Error("no session open API (uiWorkspace.openSession / sessions.open)");
-          preferredLatestOpened[normalizeScopePath(matchPath || "")] = sessionId;
-          return true;
-        } catch (e) {
-          landDone = false;
-          console.warn("[dsh-review] open latest session failed:", e && e.message || e);
-          return false;
-        }
-      }
-
-      // Same "most recently active" rule as the refresh landing: newest user
-      // message in this window's workspaces; all workspaces when no folder is
-      // open (a session outside the scope would just be pulled back).
-      jumpToLatestSession = function () {
-        try {
-          const wsnap = ctx.workspaces.list.getSnapshot();
-          const ssnap = ctx.sessions.list.getSnapshot();
-          const items = Array.isArray(wsnap && wsnap.items) ? wsnap.items : [];
-          const byId = (ssnap && ssnap.byId) || {};
-          let best = null;
-          if (scopeIsActive()) {
-            best = latestWhitelistedSession(items, byId);
-          } else {
-            let bestAt = -Infinity;
-            for (const id of Object.keys(byId)) {
-              const sum = byId[id];
-              if (!isRealSession(sum) || sum.archived) continue;
-              const at = typeof sum.updatedAt === "number" ? sum.updatedAt : 0;
-              if (at > bestAt) { best = id; bestAt = at; }
+        wrap(workspaces.list, "getSnapshot", () => view);
+        // Session-only lists (recent chats, title search) also need a stable
+        // snapshot. The controller continues to own and update its full store.
+        let previous, previousView, projected;
+        wrap(sessions.list, "getSnapshot", () => () => {
+          const raw = readSessions();
+          if (!scope.first) return raw;
+          const current = view();
+          if (previous !== raw || previousView !== current) {
+            previous = raw;
+            previousView = current;
+            const ids = raw.ids.filter(id => allowed.has(id));
+            const byId = {};
+            for (const id of Object.keys(raw.byId)) {
+              const chat = raw.byId[id];
+              if (allowed.has(id) || (chat.origin === "subagent" && allowed.has(chat.parentId))) byId[id] = chat;
             }
+            projected = { ...raw, ids, byId };
           }
-          if (!best) return false;
-          // Plugins / Automation pages keep the last session retained by the
-          // main view, so "current" alone doesn't mean the chat is on screen.
-          const chatShown = !!document.querySelector('[contenteditable="true"], textarea');
-          if (chatShown && currentSessionOf(ssnap) === best) return false;
-          return openKnownSession(ctx.sessions, best, "");
-        } catch (e) {
-          console.warn("[dsh-review] jump to latest session failed:", e && e.message || e);
-          return false;
-        }
-      };
-
-      /**
-       * @description Open latest whitelist chat, or a blank session if none exist.
-       * @returns {boolean} true if we started a switch
-       */
-      function openLatestOrNew(items, byId, workspaces, sessions, current) {
-        const matches = matchingWorkspaces(items);
-        const latest = latestWhitelistedSession(items, byId);
-        if (latest) {
-          if (current === latest) {
-            landDone = true;
-            connectGeneration += 1;
-            hydrateWaitSince = 0;
-            return false;
-          }
-          return openKnownSession(sessions, latest, matches[0] && matches[0].path);
-        }
-
-        const ids = whitelistSessionIds(items);
-        const unresolved = whitelistHasUnresolvedIds(items, byId);
-        const emptyList = ids.length === 0;
-        if (unresolved || (matches.length > 0 && emptyList)) {
-          // 0.1.50 speed: dsh list stores carry a monotone baseline phase
-          // ('pending' → 'ready'; official contract: empty-with-ready
-          // means truly no sessions, and dsh gates its own restoreSelection on
-          // both lists being ready). Once the sessions store is ready with no
-          // unresolved ids, stop waiting — the fixed 8s sleep only covered a
-          // half-hydrated store and added ~4s to first-open landing.
-          let phaseReady = false;
-          try {
-            phaseReady = (sessions.list.getSnapshot() || {}).phase === "ready";
-          } catch (e) { /* phase unknown → keep waiting */ }
-          if (!(phaseReady && !unresolved)) {
-            if (!hydrateWaitSince) hydrateWaitSince = Date.now();
-            if (Date.now() - hydrateWaitSince < HYDRATE_WAIT_MS) {
-              if (!waitHydrateLogged) {
-                waitHydrateLogged = true;
-                postScopeDiag({
-                  action: "wait-hydrate",
-                  current: String(current || ""),
-                  dshItems: items.map(function (w) { return w && w.path ? String(w.path) : "(no-path)"; }).slice(0, 30),
-                });
-              }
-              return false;
-            }
-          }
-          const fallback = latestAnyWhitelistedSession(items, byId);
-          if (fallback) {
-            if (current === fallback) {
-              landDone = true;
-              connectGeneration += 1;
-              hydrateWaitSince = 0;
-              return false;
-            }
-            return openKnownSession(sessions, fallback, matches[0] && matches[0].path);
-          }
-        }
-
-        hydrateWaitSince = 0;
-        const anyId = latestAnyWhitelistedSession(items, byId);
-        if (anyId) {
-          if (current === anyId) {
-            landDone = true;
-            connectGeneration += 1;
-            return false;
-          }
-          return openKnownSession(sessions, anyId, matches[0] && matches[0].path);
-        }
-        if (matches.length === 0) {
-          // (2.1.10, user spec 2026-11-02) blank-land across ALL workspaces:
-          // the window has folders but NO dsh workspace matches the whitelist
-          // (matches empty) and native restore landed on NOTHING (current
-          // undefined → hero). The old code returned false and left the hero
-          // forever ("刷新后不默认打开最近对话"). Open the most recently
-          // UPDATED real session globally — only once the lists are truly
-          // ready, so a half-hydrated store never wins the race. When a real
-          // session IS currently open (current defined), we do NOT touch it.
-          // (2.1.11) the ssh window often has NO folder open (scopePaths
-          // empty, "attached-to-host" windows) — Policy-1 pins it home, but
-          // the USER spec is "after a refresh, blank → jump to most recently
-          // active". Confine to the first 10s of this iframe's life so a
-          // later manual "home" click is never hijacked.
-          if (current === undefined && Date.now() - annoIframeBootAt < 10000) {
-            let wsReady = false, ssReady = false;
-            try { wsReady = (workspaces.list.getSnapshot() || {}).phase === "ready"; } catch (e) { /* keep false */ }
-            try { ssReady = (sessions.list.getSnapshot() || {}).phase === "ready"; } catch (e) { /* keep false */ }
-            if (wsReady && ssReady) {
-              let best = null, bestAt = -Infinity;
-              for (let wi = 0; wi < items.length; wi++) {
-                const w = items[wi];
-                const ids = Array.isArray(w && w.sessionIds) ? w.sessionIds : [];
-                for (let si = 0; si < ids.length; si++) {
-                  const sum = byId[ids[si]];
-                  if (!isRealSession(sum) || sum.archived) continue;
-                  const at = typeof sum.updatedAt === "number" ? sum.updatedAt : 0;
-                  if (at > bestAt) { best = ids[si]; bestAt = at; }
-                }
-              }
-              if (best) return openKnownSession(sessions, best, "");
-              landDone = true; // lists ready, genuinely no sessions → hero is correct
-            }
-          }
-          return false;
-        }
-        return connectNewSession(matches[0], workspaces, sessions);
-      }
-
-      /**
-       * @description Create a blank session in `workspace` and select it.
-       * @param {object} workspace dsh workspace row
-       * @param {object} workspaces dsh workspaces api
-       * @param {object} sessions dsh sessions api
-       * @returns {boolean} true if connectWorkspace was started
-       */
-      function connectNewSession(workspace, workspaces, sessions) {
-        const key = normalizeScopePath(workspace.path);
-        if (connectInFlight) return false; // one Host mount at a time
-        if (landDone) return false;
-        const now = Date.now();
-        if (vscodeScopePullingAt && now - vscodeScopePullingAt < 5000) return false; // 5s cooldown
-        vscodeScopePullingAt = now;
-        const connect = connectWorkspaceCompat(workspace.workspaceId);
-        if (!connect) return false;
-        const gen = ++connectGeneration;
-        connectInFlight = true;
-        connect.then(
-          function (sessionId) {
-            connectInFlight = false;
-            if (gen !== connectGeneration) return;
-            if (landDone) return;
-            // 0.1.48: sessions.open() no longer exists on dsh 0.1.6+ (the
-            // ClientSessions facade only offers retain/search/scope/…). It
-            // threw, the throw was swallowed, landDone was set anyway — the
-            // fresh blank session existed host-side but the main view never
-            // mounted it: welcome screen stuck (the 10-minute incident).
-            // Use the shared compat shim (uiWorkspace.openSession first),
-            // and keep landDone false on failure so the next tick retries.
-            try {
-              if (!openSessionCompat(sessionId)) throw new Error("no session open API (uiWorkspace.openSession / sessions.open)");
-            } catch (e) {
-              console.warn("[dsh-review] fresh session open failed:", e && e.message || e);
-              return;
-            }
-            preferredLatestOpened[key] = sessionId;
-            landDone = true;
-          },
-          function (e) {
-            connectInFlight = false;
-            if (gen !== connectGeneration) return;
-            landDone = false;
-            console.warn("[dsh-review] connectWorkspace failed:", e && e.message || e);
-          }
-        );
-        return true;
-      }
-
-      // ---- 0.1.45 plan B: auto-register window folders as dsh workspaces ----
-      // A VS Code window opened on a folder dsh has never seen (e.g. a
-      // subfolder of another workspace) has no session group of its own,
-      // and dsh ≥0.1.7-rc.1 (commit b9b14dc05e, persisted
-      // "dsh.sessions.current") restores the PARENT's last session there.
-      // Fix at the root: ctx.workspaces.create({path}) (official, idempotent
-      // — same call dsh-workspace-jump uses) registers THIS folder; the
-      // normal landing flow then opens a blank session in it. Create failure
-      // falls back to goHome() (clearMain welcome) + dshScopeMissing toast.
-      const wsAutoCreate = new Map(); // folder → { inflight, attemptedAt, warned }
-      const WS_AUTOCREATE_RETRY_MS = 60000;
-      function autoCreateWorkspaces() {
-        // 0.1.47 race fix: on webview boot the settings snapshot is 'loading'
-        // for a second while the watchdog already ticks — reading the default
-        // (on) then creates workspaces the user turned ② off (the
-        // sub-sub-workspace 20:51:43 incident). Not ready → nudge a reload,
-        // skip; the 1.5s tick retries until the real value lands.
-        if (!reviewSettingsReady()) {
-          try { if (reviewSettingsScope && reviewSettingsScope.reload) reviewSettingsScope.reload(); } catch (e) { /* noop */ }
-          return;
-        }
-        // 0.1.46 setting ②「自动为新文件夹创建工作区」off → never register.
-        if (!getReviewSettings().autoWorkspace) return;
-        const ws = ctx.workspaces;
-        if (!ws || typeof ws.create !== "function") return;
-        for (const folder of vscodeScopePaths) {
-          const f = normalizeScopePath(folder);
-          if (!f) continue;
-          let st = wsAutoCreate.get(f);
-          if (!st) { st = { inflight: false, attemptedAt: 0, warned: false }; wsAutoCreate.set(f, st); }
-          if (st.inflight) continue;
-          if (st.attemptedAt && Date.now() - st.attemptedAt < WS_AUTOCREATE_RETRY_MS) continue;
-          st.inflight = true;
-          st.attemptedAt = Date.now();
-          Promise.resolve(ws.create({ path: f })).then(
-            function (result) {
-              st.inflight = false;
-              if (!result || result.ok) {
-                // One-shot notice through the extension (throttled there).
-                postScopeMessage("dshWorkspaceCreated", { path: f });
-                return;
-              }
-              if (!st.warned) {
-                st.warned = true;
-                console.warn("[dsh-review] auto workspace create failed:", f, (result && result.error && (result.error.message || result.error)) || result);
-              }
-            },
-            function (e) {
-              st.inflight = false;
-              if (!st.warned) {
-                st.warned = true;
-                console.warn("[dsh-review] auto workspace create threw:", f, e && e.message || e);
-              }
-            },
-          );
-        }
-      }
-      /** True while an auto-create is pending/fresh → suppress dshScopeMissing toast. */
-      function autoCreateBusy() {
-        // Settings not landed → creation may still fire: keep the
-        // "workspace missing" toast suppressed (0.1.47 race fix).
-        if (!reviewSettingsReady()) return true;
-        // Setting ② off → no auto-create is ever pending: let dshScopeMissing
-        // toast again ("returned to dsh home" is then the truthful message).
-        if (!getReviewSettings().autoWorkspace) return false;
-        const ws = ctx.workspaces;
-        if (!ws || typeof ws.create !== "function") return false;
-        if (wsAutoCreate.size === 0) return true; // create exists; first tick not run yet
-        for (const st of wsAutoCreate.values()) {
-          if (Date.now() - st.attemptedAt < WS_AUTOCREATE_RETRY_MS) return true;
-        }
-        return false;
-      }
-
-      /** True when any workspace matching THIS window holds a non-blank chat. */
-      function hasRealSession(items, byId) {
-        const matches = matchingWorkspaces(items);
-        for (const w of matches) {
-          const ids = Array.isArray(w.sessionIds) ? w.sessionIds : [];
-          for (const id of ids) {
-            const s = byId[id];
-            if (s && !s.blank) return true;
-          }
-        }
-        return false;
-      }
-
-      function checkWorkbenchScope() {
-        // Standalone browser: do not pin/clear workspaces. VS Code iframe only.
-        if (!inVscodeIframe()) return;
-        // 0.1.46 setting ①「侧栏只显示当前工作区的对话」: the 1.5s tick also
-        // syncs the row filter — off → teardown (un-hides every row), on →
-        // install (wsFilterInstall re-checks its own iframe/scope gates).
-        try {
-          if (getReviewSettings().scopeFilter) wsFilterInstall();
-          else if (wsFilterInstalled) wsFilterTeardown();
-        } catch (e) { /* noop */ }
-        const workspaces = ctx.workspaces;
-        const sessions = ctx.sessions;
-        if (!workspaces || !sessions) { console.warn("[dsh-review] scope watchdog: workspaces/sessions unavailable"); return; }
-        let wsnap, ssnap;
-        try { wsnap = workspaces.list.getSnapshot(); } catch (e) { return; }
-        try { ssnap = sessions.list.getSnapshot(); } catch (e) { return; }
-        const current = currentSessionOf(ssnap);
-        const items = Array.isArray(wsnap.items) ? wsnap.items : [];
-        const byId = (ssnap && ssnap.byId) || {};
-
-        function goHome() {
-          // dsh 0.2.0 home API: uiWorkspace.clearMain() releases the
-          // mainView retain AND empties the persisted "dsh.sessions.current"
-          // (selection store) so the next reload stops restoring the last
-          // session. (dsh 0.1.6 removed sessions.clear — the old no-op path.)
-          try {
-            if (uiWorkspace && typeof uiWorkspace.clearMain === "function") { uiWorkspace.clearMain(); return; }
-          } catch (e) { console.warn("[dsh-review] scope home clearMain failed:", e && e.message || e); return; }
-          try {
-            if (sessions && typeof sessions.clear === "function") { sessions.clear(); return; }
-          } catch (e) { console.warn("[dsh-review] scope home clear failed:", e && e.message || e); return; }
-          console.warn("[dsh-review] scope home: no clear API (uiWorkspace.clearMain / sessions.clear unavailable)");
-        }
-
-        // Handshake has not arrived yet: do not treat empty paths as "no folder".
-        if (!vscodeScopeReceived) return;
-
-        // No VS Code workspace folder: stay on dsh home; re-clear if user opens any.
-        // (2.1.12 exception, user spec) the ssh "attached to host, no folder"
-        // window must still land on the most recently active session after a
-        // refresh — blank + inside the first 10s falls through to the normal
-        // landing flow below; blank AFTER 10s keeps Policy-1 (a deliberate
-        // "home" click is respected).
-        if (!scopeIsActive()) {
-          if (!current) {
-            if (Date.now() - annoIframeBootAt > 10000) return;
-          } else {
-            if (connectInFlight) return;
-            const nowEmpty = Date.now();
-            // Short throttle — keep pullback snappy when user re-opens a workspace.
-            if (vscodeScopePullingAt && nowEmpty - vscodeScopePullingAt < 2000) return;
-            vscodeScopePullingAt = nowEmpty;
-            postScopeMessage("dshScopeEmpty", {});
-            goHome();
-            return;
-          }
-        }
-
-        // 0.1.45 plan B: no dsh workspace matches this window's folders
-        // (subfolder window, fresh machine…) → register them now (throttled);
-        // the next tick's normal landing flow opens a blank session in it.
-        if (matchingWorkspaces(items).length === 0) autoCreateWorkspaces();
-
-        // Home / unknown current: whitelist match → latest chat; else new session.
-        if (!current) {
-          if (landDone && !landRetryUsed && !hasRealSession(items, byId)) {
-            // 0.1.49: dsh dropped the restored blank session — unlock
-            // the landing latch ONCE so the first open converges
-            // without needing a manual webview reload.
-            landRetryUsed = true;
-            landDone = false;
-            hydrateWaitSince = 0;
-            postScopeDiag({ action: "land-retry", current: "", dshItems: [] });
-          }
-          if (landDone) return;
-          openLatestOrNew(items, byId, workspaces, sessions, current);
-          return;
-        }
-
-        const currentWs = items.find((w) => Array.isArray(w.sessionIds) && w.sessionIds.indexOf(current) >= 0);
-        if (!currentWs) {
-          if (!landDone) openLatestOrNew(items, byId, workspaces, sessions, current);
-          return;
-        }
-        if (scopePathAllowed(currentWs.path)) {
-          if (!landDone) {
-            openLatestOrNew(items, byId, workspaces, sessions, current);
-            return;
-          }
-          preferredLatestOpened[normalizeScopePath(currentWs.path)] = current;
-          return;
-        }
-
-        postScopeMessage("dshScopeViolation", { from: currentWs.path, to: vscodeScopePaths[0] || vscodeScopeRawPaths[0] || "" });
-
-        const matches = matchingWorkspaces(items);
-        const dshItems = items.map(function (w) { return w && w.path ? String(w.path) : "(no-path)"; }).slice(0, 30);
-        if (matches.length === 0) {
-          postScopeDiag({
-            action: "missing-home",
-            current: String(currentWs.path || ""),
-            dshItems: dshItems,
-          });
-          // While auto-create is pending/fresh the toast would be a lie
-          // ("not created yet") — the workspace is being made right now.
-          if (!autoCreateBusy()) {
-            postScopeMessage("dshScopeMissing", { path: vscodeScopePaths[0] || vscodeScopeRawPaths[0] || "" });
-          }
-          goHome();
-          return;
-        }
-        postScopeDiag({
-          action: "pullback",
-          current: String(currentWs.path || ""),
-          bound: String(matches[0].path || ""),
-          dshItems: dshItems,
+          return projected;
         });
-        landDone = false;
-        if (openLatestOrNew(items, byId, workspaces, sessions, current)) return;
-        if (connectInFlight) return;
-        goHome();
-        return;
-      }
+        // rc.2 publishes retention changes by spreading the last snapshot.
+        // Merge those row-only updates into the full store so that removing
+        // the last VS Code folder can immediately reveal every session again.
+        wrap(sessions.list, "set", set => next => {
+          if (projected && next.ids === projected.ids) {
+            const full = readSessions();
+            next = { ...full, byId: { ...full.byId, ...next.byId } };
+          }
+          return set(next);
+        });
+        wrap(sessions, "search", search => async (...args) => {
+          const result = await search(...args);
+          if (!scope.first || !result?.ok) return result;
+          const items = result.value.items.filter(hit => canOpen(hit.sessionId ?? hit.id));
+          return { ...result, value: { ...result.value, items } };
+        });
+        function permitted(id) {
+          return view().items.some(w => w.workspaceId === id);
+        }
+        wrap(uiWorkspace, "openSession", open => (target, ...args) => {
+          const id = typeof target === "string" ? target : target?.parentSessionId ?? target?.sessionId;
+          if (!canOpen(id)) return postScopeMessage("dshScopeViolation");
+          setFloatPanelOpen(false);
+          return open(target, ...args);
+        });
+        wrap(uiWorkspace, "openWorkspace", open => async (id, ...args) => {
+          if (scope.first && !permitted(id)) return postScopeMessage("dshScopeViolation");
+          setFloatPanelOpen(false);
+          return open(id, ...args);
+        });
+        wrap(uiWorkspace, "startSession", start => (id, ...args) => {
+          if (scope.first) {
+            const { items } = view();
+            const active = currentSessionOf(readSessions());
+            id ??= items.find(w => w.sessionIds.includes(active))?.workspaceId ??
+              scope.preferred(items)?.workspaceId;
+            if (!permitted(id)) return postScopeMessage("dshScopeViolation");
+          }
+          setFloatPanelOpen(false);
+          return start(id, ...args);
+        });
+        wrap(workspaces, "create", create => async (input, ...args) => {
+          if (!scope.allows(input.path)) throw new Error("请在当前 VS Code 工作区内选择目录");
+          return create(input, ...args);
+        });
 
-      // ---- Session-list workspace filter (VS Code iframe only) ----------
-      // The sidebar keeps its native powers: 分组(按工作区/工作区树/单列表),
-      // 排序(手动/最近更新), 归档筛选. This filter only display:none-hides
-      // rows that do not belong to THIS window's folders (containment, see
-      // scopePathAllowed): session rows via workspaceId→path from the store,
-      // group headers / overflow rows follow their group; the Ungrouped group
-      // is hidden. 归档筛选 composes with it (intersection, per user: a).
-      // Browser tabs never install this ⇒ fully native list, zero intervention.
-      let wsFilterInstalled = false;
-      let wsFilterObserver = null;
-      let wsFilterTimer = null;
-      let wsFilterUnsubs = [];
-      function wsFilterApply() {
-        let items = [];
-        try {
-          const ws = ctx.workspaces;
-          items = (ws && ws.list.getSnapshot().items) || [];
-        } catch (err) { return; } // store not ready: leave rows as they are
-        const groupAllowed = new Map();
-        const idToPath = new Map();
-        for (const w of items) {
-          const gid = w && w.workspaceId != null ? String(w.workspaceId) : "";
-          if (gid) groupAllowed.set(gid, !!(w && w.path) && scopePathAllowed(String(w.path)));
-          if (Array.isArray(w && w.sessionIds)) {
-            for (const sid of w.sessionIds) {
-              if (typeof sid === "string" && !idToPath.has(sid)) idToPath.set(sid, String((w && w.path) || ""));
+        let disposed = false, pending = false, selecting = false, queued = false;
+        let attempted, landed = false;
+        function schedule() {
+          if (disposed || !scope.first || queued) return;
+          queued = true;
+          queueMicrotask(() => {
+            queued = false;
+            reconcile().catch(err => console.warn("[dsh-review] workspace selection failed", err));
+          });
+        }
+        async function reconcile() {
+          if (disposed || !scope.first || pending || selecting) return;
+          const ws = readWorkspaces();
+          const ss = readSessions();
+          if (ws.phase !== "ready" || ss.phase !== "ready" || ws.state === "error" || ws.state === "loading") return;
+          const target = scope.preferred(ws.items);
+          const current = currentSessionOf(ss);
+          if (!target) {
+            // A/sub alone must not suppress creation of A. Do this only
+            // after checking *every* folder, including B and C, for equality.
+            if (current && !canOpen(current, ss)) uiWorkspace.clearMain?.();
+            if (attempted === scope) return;
+            const requested = scope;
+            attempted = requested;
+            pending = true;
+            try {
+              await workspaces.create({ path: requested.first });
+              if (!disposed && scope === requested) postScopeMessage("dshWorkspaceCreated", { path: requested.first });
+            } catch (error) {
+              if (!disposed && scope === requested && !scope.preferred(readWorkspaces().items)) {
+                postScopeMessage("dshScopeMissing", { path: requested.first });
+                console.warn("[dsh-review] workspace creation failed", error);
+              }
+            } finally {
+              pending = false;
+              schedule();
             }
+            return;
+          }
+          attempted = undefined;
+          if (landed && (!current || canOpen(current, ss))) return;
+          const request = scope;
+          selecting = true;
+          landed = true;
+          try {
+            const id = latestChat([target], ss, ws.archivedSessionIds);
+            if (id) {
+              if (current !== id) uiWorkspace.openSession(id);
+            } else if (!target.sessionIds.includes(current) || !ss.byId[current]?.blank) {
+              await uiWorkspace.openWorkspace(target.workspaceId);
+            }
+          } finally {
+            selecting = false;
+            if (request !== scope) schedule();
           }
         }
-        const mark = function (row, hide) {
-          if (row.classList.contains("dshr-rowHidden") === hide) return; // idempotent, no loop
-          if (hide) row.classList.add("dshr-rowHidden");
-          else row.classList.remove("dshr-rowHidden");
+
+        jumpToLatestSession = () => {
+          const ws = view();
+          const id = latestChat(ws.items, readSessions(), ws.archivedSessionIds);
+          if (id) uiWorkspace.openSession(id);
         };
-        for (const row of document.querySelectorAll("[data-row-key]")) {
-          const key = row.getAttribute("data-row-key") || "";
-          if (key.startsWith("session:")) {
-            const path = idToPath.get(key.slice(8));
-            // Unmapped = Ungrouped (or brand-new row mid-store-update); hide.
-            mark(row, path === undefined ? true : !scopePathAllowed(path));
-          } else if (key.startsWith("workspace:")) {
-            const gid = key.slice(10);
-            mark(row, gid === "" || groupAllowed.get(gid) !== true);
-          } else if (key.startsWith("overflow:")) {
-            const gid = key.slice(9);
-            mark(row, gid === "" || groupAllowed.get(gid) !== true);
-          }
-          // "empty" placeholder: native list-empty state; leave as-is.
-        }
-      }
-      function wsFilterSchedule() {
-        if (wsFilterTimer !== null) return;
-        wsFilterTimer = setTimeout(function () {
-          wsFilterTimer = null;
-          try { wsFilterApply(); } catch (err) { console.warn("[dsh-review] session filter pass failed:", err && err.message || err); }
-        }, 120);
-      }
-      function wsFilterInstall() {
-        if (wsFilterInstalled) return;
-        // VS Code sidebar only, and only after the scope whitelist arrived
-        // (a browser tab never receives dshSetScope → never installs).
-        if (!(inVscodeIframe() || bridgeActive || vscodeIframeHint())) return;
-        if (!vscodeScopeReceived) return;
-        // 0.1.46 setting ① off → stay uninstalled (also covers the
-        // scopeChangeListeners path, which fires without the tick). 0.1.47:
-        // ALSO wait for the live 设置 snapshot — acting on the default while
-        // 'loading' would hide rows for users who opted ① off. The 1.5s tick
-        // re-calls this until settings land.
-        try { if (!reviewSettingsReady() || !getReviewSettings().scopeFilter) return; } catch (e) { /* keep default-on */ }
-        wsFilterInstalled = true;
-        try {
-          const style = document.createElement("style");
-          style.id = "dshr-ws-filter";
-          style.textContent = ".dshr-rowHidden{display:none !important}";
-          document.head.appendChild(style);
-        } catch (err) { /* noop */ }
-        try {
-          wsFilterObserver = new MutationObserver(wsFilterSchedule);
-          // Small-scoped root (body of the sidebar frame), attributes
-          // filtered to the keys React rewrites on select/drag; our own class
-          // writes are idempotent so the observer self-terminates.
-          wsFilterObserver.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-row-key", "class"] });
-        } catch (err) { /* noop */ }
-        try {
-          const un1 = ctx.workspaces.list.subscribe(wsFilterSchedule);
-          const un2 = ctx.sessions.list.subscribe(wsFilterSchedule);
-          if (typeof un1 === "function") wsFilterUnsubs.push(un1);
-          if (typeof un2 === "function") wsFilterUnsubs.push(un2);
-        } catch (err) { /* noop */ }
-        wsFilterSchedule();
-        searchScopeInstall();
-      }
-      function wsFilterTeardown() {
-        if (wsFilterObserver) { try { wsFilterObserver.disconnect(); } catch (err) { /* noop */ } wsFilterObserver = null; }
-        if (wsFilterTimer !== null) { clearTimeout(wsFilterTimer); wsFilterTimer = null; }
-        for (const un of wsFilterUnsubs) { try { un(); } catch (err) { /* noop */ } }
-        wsFilterUnsubs = [];
-        try { const st = document.getElementById("dshr-ws-filter"); if (st) st.remove(); } catch (err) { /* noop */ }
-        for (const row of document.querySelectorAll(".dshr-rowHidden")) row.classList.remove("dshr-rowHidden");
-        wsFilterInstalled = false;
-        searchScopeTeardown();
+        cleanup.push(workspaces.list.subscribe(schedule), sessions.list.subscribe(schedule));
+        return {
+          update(paths, rawPaths) {
+            const next = windowScope(paths, rawPaths);
+            if (next.key === scope.key) return;
+            scope = next;
+            document.documentElement.classList.toggle("dshr-scoped", !!scope.first);
+            landed = false;
+            attempted = undefined;
+            setFloatPanelOpen(false);
+            // Notify existing DSH selectors even when only VS Code changed.
+            workspaces.list.invalidate?.();
+            if (scope.first) { searchScopeInstall(); searchScopeSchedule(); }
+            else searchScopeTeardown();
+            schedule();
+          },
+          dispose() {
+            disposed = true;
+            jumpToLatestSession = null;
+            for (const stop of cleanup.reverse()) stop();
+            searchScopeTeardown();
+          },
+        };
       }
 
-      // ---- Session search scope filter (Ctrl+K overlay) ----------------------
-      // The overlay belongs to dsh-claude-style and merges two sources:
-      // (a) message-body hits from GET /dsh-claude-style/session-search?q=… ;
-      // (b) title/workspace matches computed in the page from the local session
-      //     store.
-      // (a) is filtered in the DATA layer by rewriting the fetch response, so the
-      // result count, ↑/↓ order and snippets stay honest. (b) carries no session
-      // id in the DOM (rows expose only data-kind/data-index), so those leftovers
-      // are hidden by exact display-title match — the same display:none pass the
-      // sidebar uses. Navigation can still step onto such a hidden row before the
-      // next keystroke rebuilds the list; the scope watchdog below still refuses
-      // to open an out-of-scope session, so nothing leaks.
-      // Installed from wsFilterInstall (same VS Code-iframe + scopeFilter gate);
-      // browser tabs never install it and keep the native overlay untouched.
+      // Some search overlays fetch content separately from the DSH stores.
       const SEARCH_SCOPE_ROUTE = "/dsh-claude-style/session-search";
       const SEARCH_SCOPE_ITEM = ".dsh-claude-search-item[data-kind='session']";
       let searchScopeInstalled = false;
@@ -4467,7 +3691,7 @@ window.__ModuleLoader__.load({
 
       /**
        * Sessions this window may show: workspace rows whose path passes
-       * scopePathAllowed, plus their display titles (for the DOM pass).
+       * window scope, plus their display titles (for the DOM pass).
        * Unmapped sessions and an empty folder list both yield empty sets.
        * @returns {{ allowed: Set<string>, titles: Set<string> }}
        */
@@ -4479,7 +3703,7 @@ window.__ModuleLoader__.load({
         try {
           const items = ctx.workspaces.list.getSnapshot().items || [];
           for (const w of items) {
-            if (!w || !scopePathAllowed(String(w.path || ""))) continue;
+            if (!w || !scope.allows(w.path)) continue;
             const ids = Array.isArray(w.sessionIds) ? w.sessionIds : [];
             for (const sid of ids) if (typeof sid === "string" && sid) allowed.add(sid);
           }
@@ -4501,13 +3725,13 @@ window.__ModuleLoader__.load({
         searchScopeOrigFetch = orig;
         searchScopeGuardInstalled = true;
         window.fetch = function (input, init) {
-          const url = typeof input === "string" ? input : (input && input.url) || "";
+          const url = typeof input === "string" ? input : input?.url || input?.href || "";
           const answer = orig.apply(this, arguments);
-          if (url.indexOf(SEARCH_SCOPE_ROUTE) < 0) return answer;
+          if (!scope.first || url.indexOf(SEARCH_SCOPE_ROUTE) < 0) return answer;
           return answer.then(function (res) {
             if (!res || !res.ok) return res;
             return res.clone().json().then(function (json) {
-              if (!json || !Array.isArray(json.sessions)) return res;
+              if (!scope.first || !json || !Array.isArray(json.sessions)) return res;
               const allowed = searchScopeIndex().allowed;
               const kept = json.sessions.filter(function (hit) {
                 return !!hit && allowed.has(String(hit.sessionId));
@@ -4527,12 +3751,14 @@ window.__ModuleLoader__.load({
 
       /** Hide overlay session rows whose title is not this window's (title hits). */
       function searchScopeApply() {
-        const titles = searchScopeIndex().titles;
+        if (!scope.first) return;
         const rows = document.querySelectorAll(SEARCH_SCOPE_ITEM);
+        if (!rows.length) return;
+        const { titles, allowed } = searchScopeIndex();
         for (const row of rows) {
           const name = row.querySelector(".dsh-claude-search-item-name");
           const title = name ? String(name.textContent || "") : "";
-          const hide = title === "" || !titles.has(title);
+          const hide = row.dataset.sessionId ? !allowed.has(row.dataset.sessionId) : !titles.has(title);
           if (row.classList.contains("dshr-rowHidden") === hide) continue;
           if (hide) row.classList.add("dshr-rowHidden");
           else row.classList.remove("dshr-rowHidden");
@@ -4711,7 +3937,7 @@ window.__ModuleLoader__.load({
       function currentSessionCwd() {
         try {
           const ssnap = ctx.sessions.list.getSnapshot();
-          const id = ssnap && ssnap.current;
+          const id = currentSessionOf(ssnap);
           const rec = id && ssnap.byId ? ssnap.byId[id] : null;
           return rec && rec.cwd ? String(rec.cwd) : "";
         } catch (err) { return ""; }
@@ -5227,17 +4453,15 @@ window.__ModuleLoader__.load({
         }
       }
 
-      scopeWatchdogTick = checkWorkbenchScope;
-      const wsFilterScopeHook = function () { try { wsFilterInstall(); } catch (err) { /* noop */ } };
-      scopeChangeListeners.push(wsFilterScopeHook);
       ctx.effect(function () {
+        const windowController = vscodeIframeHint() ? installWindowScope() : null;
         // Always-on whitelist listener (must not depend on Dock mount).
         try { menuPatchInstall(); } catch (err) { /* noop */ }
         try { fileOpenInstall(); } catch (err) { /* noop */ }
         try { pasteGuardInstall(); } catch (err) { /* noop */ }
         function onScopeFromHost(event) {
           const msg = event.data;
-          if (!msg || msg.type !== "dshSetScope") return;
+          if (!windowController || event.source !== window.parent || msg?.type !== "dshSetScope") return;
           // 0.1.83: the removal instruction rides on the scope answer — the one
           // extension -> client message that demonstrably arrives (the sidebar workspace
           // list is fed by it), whereas dshRemoveReference never reached this page.
@@ -5247,31 +4471,26 @@ window.__ModuleLoader__.load({
               try { ok = !!(window.__dshrRemoveChip && window.__dshrRemoveChip(nm)); } catch (err) { ok = false; }
               let watch = [];
               try { watch = (window.__dshrTracked && window.__dshrTracked()) || []; } catch (err) { watch = []; }
-              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.4.1", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
+              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.0", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
             });
           }
           if (msg.focusComposer) {
             try { if (window.__dshrFocusComposer) window.__dshrFocusComposer(); } catch (err) { /* noop */ }
           }
-          setVscodeScope(msg.paths, msg.rawPaths);
+          if (Array.isArray(msg.paths)) windowController.update(msg.paths, Array.isArray(msg.rawPaths) ? msg.rawPaths : []);
         }
         window.addEventListener("message", onScopeFromHost);
-        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.4.1", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
-        // 0.1.98: no scope polling — the extension pushes dshSetScope on every workspace change,
-        // and the initial dshScopeRequest above covers startup hydration.
-        const timer = null;
+        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.0", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
         return function () {
-          try { if (timer) clearInterval(timer); } catch (err) { /* noop */ }
           window.removeEventListener("message", onScopeFromHost);
-          if (scopeWatchdogTick === checkWorkbenchScope) scopeWatchdogTick = null;
-          const hookAt = scopeChangeListeners.indexOf(wsFilterScopeHook);
-          if (hookAt >= 0) scopeChangeListeners.splice(hookAt, 1);
+          windowController?.dispose();
+          railColsObserver?.disconnect();
+          railFrame = null;
           try { if (menuPatchObserver) { menuPatchObserver.disconnect(); menuPatchObserver = null; } } catch (err) { /* noop */ }
           fileOpenTeardown();
           pasteGuardTeardown();
-          wsFilterTeardown();
         };
-      }, "dsh-review: workbench scope watchdog");
+      }, "dsh-review: window workspace scope");
 
       // Annotation dock chips (0.2.3): the row ABOVE the composer input — the
       // dsh side of "Copilot has two: a chip above the input and an @ref line
@@ -5355,7 +4574,7 @@ window.__ModuleLoader__.load({
                 };
                 conversationApi.__dshrSendWrapped = true;
                 try { window.__dshrSendWrapped = true; } catch (err) { /* noop */ }
-                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.4.1)" }, "*"); } catch (err) { /* noop */ }
+                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.5.0)" }, "*"); } catch (err) { /* noop */ }
                 if (!window.__dshrStatClick) {
                   window.__dshrStatClick = true;
                   document.addEventListener("click", annoWatchContextPopover, true);
@@ -5389,7 +4608,7 @@ window.__ModuleLoader__.load({
             console.warn("[dsh-review] vscode-ref source registration failed:", err && err.message || err);
           }
           // Dock slot is always registered (bridge/chips need a mount). The
-          // panel itself renders only when inVSCodeIframe && workbenchMatch.
+          // The dock stays attached across in-window workspace changes.
           const unregisterDock = scope.slots.register({
             name: "conversation.input.dock",
             id: "dsh-review",

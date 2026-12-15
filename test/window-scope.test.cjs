@@ -1,0 +1,172 @@
+'use strict'
+const test = require('node:test')
+const assert = require('node:assert/strict')
+const vm = require('node:vm')
+const fs = require('node:fs')
+const path = require('node:path')
+const source = fs.readFileSync(path.join(__dirname, '../dsh-review/client.js'), 'utf8')
+const turn = () => new Promise(resolve => setImmediate(resolve))
+const array = rows => Array.from(rows)
+const project = name => '/project/' + name
+
+// Run the shipped DSH client with in-memory controller snapshots. All scope
+// changes enter through the iframe message listener, including initial load.
+function mount(names, { browser = false, phase = 'ready', create } = {}) {
+  const raw = { phase, items: [], archivedSessionIds: [], pinnedSessionIds: [] }
+  const all = { phase, ids: [], byId: {} }
+  const calls = [], messages = [], listeners = new Set()
+  const subscribe = fn => { listeners.add(fn); return () => listeners.delete(fn) }
+  const invalidate = () => { for (const fn of listeners) fn() }
+  const ws = { getSnapshot: () => ({ ...raw }), subscribe, invalidate }
+  const ss = { getSnapshot: () => all, subscribe, set(value) { Object.assign(all, value) } }
+  function add(name) {
+    const row = { path: project(name), workspaceId: name, sessionIds: [name] }
+    raw.items.push(row)
+    all.ids.push(name)
+    all.byId[name] = { id: name, displayTitle: 'same title', updatedAt: all.ids.length }
+    return row
+  }
+  names.forEach(add)
+  const workspaces = {
+    list: ws,
+    async create({ path }) {
+      calls.push(['create', path])
+      await create?.(path)
+      const w = add(path.slice('/project/'.length))
+      w.sessionIds = []
+      invalidate()
+      return w
+    },
+  }
+  const uiWorkspace = {
+    openSession(id) { calls.push(['open', id]); this.mainReference = { sessionId: id } },
+    openWorkspace(id) { calls.push(['workspace', id]) },
+    startSession(id) { calls.push(['new', id]) },
+    clearMain() { this.mainReference = undefined },
+  }
+  const sessions = {
+    list: ss,
+    async search() { return { ok: true, value: { items: all.ids.map(sessionId => ({ sessionId })) } } },
+  }
+  const parent = { postMessage: msg => messages.push(msg) }
+  let receive, plugin, dispose
+  const noop = () => {}
+  const el = { classList: { toggle: noop, add: noop, contains: () => false }, appendChild: noop,
+    addEventListener: noop, setAttribute: noop, removeEventListener: noop }
+  const document = { ...el, documentElement: el, body: el, head: el, createElement: () => el,
+    querySelector: () => null, querySelectorAll: () => [], getElementById: () => null }
+  const window = { parent, __ModuleLoader__: { load({ factory }) { plugin = factory(() => ({})) } },
+    addEventListener(name, fn) { if (name === 'message') receive = fn }, removeEventListener: noop }
+  if (browser) window.parent = window
+  const store = { getItem: () => null, setItem: noop }
+  vm.runInNewContext(source, {
+    window, document, console: { log: noop, warn: noop }, sessionStorage: store, localStorage: store,
+    location: { search: '?_dshVscode=test' }, queueMicrotask, setTimeout, clearTimeout, URLSearchParams,
+    MutationObserver: class { observe() {} disconnect() {} },
+  })
+  plugin.apply({ uiWorkspace, sessions, workspaces, inject: noop, effect(fn) { dispose = fn() } })
+  async function send(names, rawNames = names, from = parent) {
+    receive({ source: from, data: { type: 'dshSetScope', paths: names.map(project), rawPaths: rawNames.map(project) } })
+    await turn()
+  }
+  return { send, calls, messages, raw, all, ws, ss, uiWorkspace, sessions, workspaces,
+    visible: () => Array.from(ws.getSnapshot().items, w => w.workspaceId), invalidate, dispose }
+}
+
+for (const [existing, visible, target] of [
+  [['D', 'C', 'B', 'A'], ['A', 'B', 'C'], 'A'],
+  [['B', 'C', 'D'], ['B', 'C'], 'B'],
+  [['C', 'D'], ['C'], 'C'],
+  [['D', 'E'], ['A'], undefined],
+  [[], ['A'], undefined],
+  [['A/sub', 'AB', 'A/sub/deep', 'X/A'], ['A', 'A/sub', 'A/sub/deep'], undefined],
+  [['A/sub', 'C', 'B'], ['A/sub', 'B', 'C'], 'B'],
+]) {
+  test('A B C with ' + (existing.join(', ') || 'no DSH workspaces'), async t => {
+    const h = mount(existing)
+    t.after(h.dispose)
+    await h.send(['A', 'B', 'C'])
+    await h.send(['A', 'B', 'C'])
+    assert.deepEqual(h.visible().sort(), visible)
+    assert.deepEqual(h.calls, target ? [['open', target]] : [['create', project('A')], ['workspace', 'A']])
+  })
+}
+
+test('raw alias keeps first place, trailing slashes and path components respect boundaries', async t => {
+  const h = mount(['B', 'Link', 'Link/sub', 'Link2', 'Link/../D'])
+  t.after(h.dispose)
+  await h.send(['A', 'B'], ['Link/', 'B'])
+  assert.deepEqual(h.visible(), ['B', 'Link', 'Link/sub'])
+  assert.deepEqual(h.calls, [['open', 'Link']])
+})
+
+test('scoped chats, pins, search, new session and user navigation survive repeated messages', async t => {
+  const h = mount(['D', 'A', 'A/sub', 'B'])
+  t.after(h.dispose)
+  h.raw.pinnedSessionIds = ['D', 'A']
+  h.raw.archivedSessionIds = ['D', 'B']
+  await h.send(['A', 'B'])
+  assert.deepEqual(array(h.ws.getSnapshot().pinnedSessionIds), ['A'])
+  assert.deepEqual(array(h.ws.getSnapshot().archivedSessionIds), ['B'])
+  assert.deepEqual(array(h.ss.getSnapshot().ids), ['A', 'A/sub', 'B'])
+  assert.deepEqual((await h.sessions.search()).value.items.map(hit => hit.sessionId), ['A', 'A/sub', 'B'])
+  h.uiWorkspace.openSession('A/sub')
+  await h.send(['A', 'B'])
+  h.invalidate()
+  await turn()
+  h.uiWorkspace.startSession()
+  h.uiWorkspace.openSession('D')
+  h.uiWorkspace.startSession('D')
+  await assert.rejects(h.workspaces.create({ path: '/outside' }))
+  assert.deepEqual(h.calls, [['open', 'A'], ['open', 'A/sub'], ['new', 'A/sub']])
+  const visible = h.ss.getSnapshot()
+  h.ss.set({ ...visible, byId: { ...visible.byId } })
+  await h.send([])
+  assert.equal(h.ss.getSnapshot().ids.length, 4)
+  assert.ok(h.ss.getSnapshot().byId.D)
+  assert.deepEqual(h.visible(), ['D', 'A', 'A/sub', 'B'])
+  assert.equal((await h.sessions.search()).value.items.length, 4)
+  h.uiWorkspace.openSession('D')
+  assert.deepEqual(h.calls.at(-1), ['open', 'D'])
+})
+
+test('an empty window, standalone browser or unrelated sender cannot force a selection', async t => {
+  for (const browser of [false, true]) {
+    const h = mount(['D'], { browser })
+    t.after(h.dispose)
+    await h.send([])
+    await h.send(['A'], ['A'], browser ? undefined : {})
+    assert.deepEqual(h.calls, [])
+    assert.deepEqual(h.visible(), ['D'])
+  }
+})
+
+test('wait for hydration, ignore a late create after switching windows, never duplicate it', async t => {
+  let finish
+  const h = mount(['B'], { phase: 'pending', create: () => new Promise(resolve => { finish = resolve }) })
+  t.after(h.dispose)
+  await h.send(['A'])
+  assert.deepEqual(h.calls, [])
+  h.raw.phase = h.all.phase = 'ready'
+  h.invalidate()
+  await turn()
+  h.invalidate()
+  await h.send(['A'])
+  await h.send(['B'])
+  finish()
+  await turn()
+  assert.deepEqual(h.calls, [['create', project('A')], ['open', 'B']])
+  assert.deepEqual(h.visible(), ['B'])
+})
+
+test('skip archived, blank and subagent sessions when selecting an existing root', async t => {
+  const h = mount(['A'])
+  t.after(h.dispose)
+  for (const [id, extra] of Object.entries({ archived: {}, blank: { blank: true }, child: { origin: 'subagent' } })) {
+    h.raw.items[0].sessionIds.push(id)
+    h.all.byId[id] = { id, ...extra, updatedAt: 25 }
+  }
+  h.raw.archivedSessionIds = ['archived']
+  await h.send(['A'])
+  assert.deepEqual(h.calls, [['open', 'A']])
+})

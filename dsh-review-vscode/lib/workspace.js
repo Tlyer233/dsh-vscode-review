@@ -5,6 +5,7 @@ const { setupHtml, screen } = require('./setup-page')
 const { connectDshJobs } = require('./dsh-jobs')
 const { setFrameBaseUrl, reloadDshWebview, dshComposerBootId, state } = require('./dsh-browser')
 const legacy = require('./dsh-process')
+const { remoteAuthority } = require('./remote-put')
 const { startAuthProxy } = require('./dsh-auth-proxy')
 
 function installWorkspace(context, log) {
@@ -17,8 +18,17 @@ function installWorkspace(context, log) {
   const manualKey = 'dshReview.endpoint'
   const cfg = () => vscode.workspace.getConfiguration('dshReview')
   const remote = () => vscode.env.remoteName || ''
+  function windowHost() {
+    const folders = vscode.workspace.workspaceFolders
+    const authority = remoteAuthority()
+    if (!folders?.length && authority) {
+      // An authority identifies the server only. The UI still gets zero roots.
+      return workspaceHost(remote(), [{ uri: { scheme: 'vscode-remote', authority } }])
+    }
+    return workspaceHost(remote(), folders)
+  }
   const label = () => {
-    const host = workspaceHost(remote(), vscode.workspace.workspaceFolders)
+    const host = windowHost()
     return host ? 'SSH · ' + host : '本机'
   }
   function reset() {
@@ -91,7 +101,7 @@ function installWorkspace(context, log) {
         } else open(target.href, '手动 · ' + target.host)
         return
       }
-      const host = workspaceHost(remote(), vscode.workspace.workspaceFolders)
+      const host = windowHost()
       const port = Number(cfg().get('dshPort') || 3080)
       log('工作区 ' + label() + ' · ' + action)
       const r = await connect({
