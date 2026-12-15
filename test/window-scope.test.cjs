@@ -11,7 +11,7 @@ const project = name => '/project/' + name
 
 // Run the shipped DSH client with in-memory controller snapshots. All scope
 // changes enter through the iframe message listener, including initial load.
-function mount(names, { browser = false, phase = 'ready', create } = {}) {
+function mount(names, { browser = false, phase = 'ready', create, frame = null } = {}) {
   const raw = { phase, items: [], archivedSessionIds: [], pinnedSessionIds: [] }
   const all = { phase, ids: [], byId: {} }
   const calls = [], messages = [], listeners = new Set()
@@ -54,7 +54,8 @@ function mount(names, { browser = false, phase = 'ready', create } = {}) {
   const el = { classList: { toggle: noop, add: noop, contains: () => false }, appendChild: noop,
     addEventListener: noop, setAttribute: noop, removeEventListener: noop }
   const document = { ...el, documentElement: el, body: el, head: el, createElement: () => el,
-    querySelector: () => null, querySelectorAll: () => [], getElementById: () => null }
+    querySelector: selector => selector === '[data-slot="root"] > *' ? frame : null,
+    querySelectorAll: () => [], getElementById: () => null }
   const window = { parent, __ModuleLoader__: { load({ factory }) { plugin = factory(() => ({})) } },
     addEventListener(name, fn) { if (name === 'message') receive = fn }, removeEventListener: noop }
   if (browser) window.parent = window
@@ -62,7 +63,11 @@ function mount(names, { browser = false, phase = 'ready', create } = {}) {
   vm.runInNewContext(source, {
     window, document, console: { log: noop, warn: noop }, sessionStorage: store, localStorage: store,
     location: { search: '?_dshVscode=test' }, queueMicrotask, setTimeout, clearTimeout, URLSearchParams,
-    MutationObserver: class { observe() {} disconnect() {} },
+    MutationObserver: class {
+      constructor(fn) { this.fn = fn }
+      observe(target) { if (target && target === frame) target.notify = this.fn }
+      disconnect() {}
+    },
   })
   plugin.apply({ uiWorkspace, sessions, workspaces, inject: noop, effect(fn) { dispose = fn() } })
   async function send(names, rawNames = names, from = parent) {
@@ -169,4 +174,40 @@ test('skip archived, blank and subagent sessions when selecting an existing root
   h.raw.archivedSessionIds = ['archived']
   await h.send(['A'])
   assert.deepEqual(h.calls, [['open', 'A']])
+})
+
+test('the iframe removes the forced rail width and preserves the live right panel track', t => {
+  const style = {
+    gridTemplateColumns: '0px minmax(0px, 1fr) minmax(0px, 0px)',
+    priority: '',
+    writes: 0,
+    getPropertyPriority() { return this.priority },
+    setProperty(name, value, priority) {
+      assert.equal(name, 'grid-template-columns')
+      this.gridTemplateColumns = value
+      this.priority = priority
+      this.writes++
+    },
+  }
+  const frame = { style, hasAttribute: () => false }
+  const h = mount([], { frame })
+  t.after(h.dispose)
+  assert.equal(style.priority, 'important')
+  assert.equal(style.writes, 1)
+  style.gridTemplateColumns = '56px minmax(400px, 1fr) minmax(0px, 364px)'
+  style.priority = ''
+  frame.notify()
+  assert.equal(style.gridTemplateColumns, '0px minmax(400px, 1fr) minmax(0px, 364px)')
+  assert.equal(style.priority, 'important')
+  frame.notify()
+  assert.equal(style.writes, 2)
+})
+
+test('standalone DSH keeps its layout, and the obsolete narrow-panel warning is absent', t => {
+  const frame = { style: { gridTemplateColumns: '56px 1fr 0px' } }
+  const h = mount([], { frame, browser: true })
+  t.after(h.dispose)
+  assert.equal(frame.style.gridTemplateColumns, '56px 1fr 0px')
+  assert.equal(frame.notify, undefined)
+  assert.doesNotMatch(source, /侧栏太窄|rightbarToastCooldown/)
 })

@@ -571,7 +571,12 @@ window.__ModuleLoader__.load({
       if (!frame) return;
       const cols = frame.style.gridTemplateColumns;
       const next = cols.replace(/^[\d.]+px\s+/, "0px ");
-      if (next !== cols) frame.style.gridTemplateColumns = next;
+      // The collapsed rail can reserve 56px via an !important media rule.
+      // Only override a known px rail track. Keep DSH's live file-panel width.
+      if (next.startsWith("0px ") &&
+          (next !== cols || frame.style.getPropertyPriority("grid-template-columns") !== "important")) {
+        frame.style.setProperty("grid-template-columns", next, "important");
+      }
       const open = document.documentElement.classList.contains("dsh-float-open");
       const drawer = frame.hasAttribute("data-sidebar-drawer");
       const collapsed = frame.hasAttribute("data-sidebar-collapsed");
@@ -660,22 +665,37 @@ window.__ModuleLoader__.load({
       if (!bridgeActive && !vscodeIframeHint()) return;
       try { document.documentElement.classList.add("dsh-vscode-iframe"); } catch (err) { /* noop */ }
       const css = [
-        // Make chat content nearly fill the VS Code sidebar — keep a small
-        // breathing margin (8px) instead of the default 16px+8px+max-width.
-        "html.dsh-vscode-iframe .wSkVaW_body, html.dsh-vscode-iframe .wSkVaW_embeddedBody {",
-        "  --dsh-chat-content-width: 100%;",
-        "  --dsh-composer-card-max-width: 100%;",
-        "  --dsh-composer-side-clearance: 8px;",
-        "  --dsh-composer-dock-inset: 0px;",
-        "}",
-        // Hero (empty state) root has padding: 0 24px — reduce to 8px.
-        "html.dsh-vscode-iframe .pXSMma_root {",
-        "  padding: 0 8px !important;",
-        "}",
-        // Composer dock root padding uses side-clearance var (now 8px).
-        "html.dsh-vscode-iframe .uV2eYG_root {",
-        "  padding: 0 8px 4px !important;",
-        "}",
+        // Scope the sizing rules to DSH conversation slots inside VS Code.
+        // The measured column excludes an open files pane. Keep the outer
+        // widths in sync without changing padding inside cards or code blocks.
+        'html.dsh-vscode-iframe [data-conversation-content] {',
+        '  --dsh-chat-user-width: var(--dsh-conversation-column-width, 100%) !important;',
+        '  --dsh-chat-content-width: 100% !important;',
+        '  --dsh-composer-card-max-width: 100% !important;',
+        '  --dsh-composer-side-clearance: 0px !important;',
+        '  --dsh-composer-dock-inset: 0px !important;',
+        '  --dsh-chat-end-inset: 0px !important;',
+        '}',
+        'html.dsh-vscode-iframe [data-conversation-scroll] {',
+        '  margin-inline: 0 !important; padding-inline: 0 !important;',
+        '  scrollbar-gutter: auto !important; scrollbar-width: thin !important;',
+        '}',
+        // The new-session screen may cap the whole composer at 720px.
+        'html.dsh-vscode-iframe [data-slot="main.conversation"] [data-conversation-scroll] :has(> [data-slot="conversation.composer.bar"]) {',
+        '  box-sizing: border-box !important; width: 100% !important; max-width: 100% !important;',
+        '  margin-inline: 0 !important; padding-inline: 0 !important;',
+        '}',
+        'html.dsh-vscode-iframe [data-conversation-scroll] :has(> [data-chat-flow]),',
+        'html.dsh-vscode-iframe [data-slot="conversation.composer.bar"] > *,',
+        'html.dsh-vscode-iframe [data-conversation-content] [class*="_composerHero"] > :first-child,',
+        'html.dsh-vscode-iframe [data-conversation-content] :has(> [data-slot="conversation.hero.workspace"]),',
+        'html.dsh-vscode-iframe [data-slot="conversation.header"] > header {',
+        '  padding-inline: 0 !important;',
+        '}',
+        // The header normally hangs the files button into its right padding.
+        'html.dsh-vscode-iframe [data-slot="conversation.header"] :has(> [data-slot="conversation.session.header.corner"]) {',
+        '  margin-inline-end: 0 !important;',
+        '}',
         "html.dsh-vscode-iframe .dshr-rowHidden { display: none !important; }",
       ].concat(floatPanelCss()).join("\n");
       let tag = document.getElementById(IFRAME_SIDEBAR_STYLE_ID);
@@ -1048,16 +1068,6 @@ window.__ModuleLoader__.load({
           if (kind) chips[i].setAttribute("data-dsh-review-kind", kind);
         }
       } catch (err) { /* styling is cosmetic */ }
-    }
-
-    function showFloatingToast(text, isError) {
-      try {
-        var t = document.createElement("div");
-        t.textContent = text;
-        t.style.cssText = "position:fixed;top:20px;right:20px;background:var(--dsh-color-surface-elevated,#1f1f1f);color:var(--dsh-color-text,#fff);padding:8px 16px;border-radius:8px;font-size:13px;z-index:9999;border:1px solid " + (isError ? "var(--dsh-color-danger,#e5534b)" : "var(--dsh-color-border,#80808059)") + ";box-shadow:0 4px 12px #0000004d;transition:opacity 0.3s;opacity:1;";
-        document.body.appendChild(t);
-        setTimeout(function () { t.style.opacity = "0"; setTimeout(function () { if (document.body.contains(t)) document.body.removeChild(t); }, 300); }, 2500);
-      } catch (err) { /* noop */ }
     }
 
     function ReviewChangesDock(props) {
@@ -1580,7 +1590,7 @@ window.__ModuleLoader__.load({
         function postState(extra) {
           // 0.1.82: only the scope-request message has ever reached the extension, so all
           // client-side events (tracked / dropped / request-received / removed) ride on it.
-          const msg = { type: "dshScopeRequest", build: "2.5.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
+          const msg = { type: "dshScopeRequest", build: "2.5.3", watching: Array.from(trackedRefs.keys()).slice(0, 3) };
           try { Object.assign(msg, extra || {}); } catch (err) { /* noop */ }
           try { window.parent.postMessage(msg, "*"); } catch (err) { /* noop */ }
         }
@@ -1940,7 +1950,7 @@ window.__ModuleLoader__.load({
           }
           return false;
         }
-        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.5.2" }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshClientBuild", version: "2.5.3" }, "*"); } catch (err) { /* noop */ }
         window.__dshrTracked = function () { return Array.from(trackedRefs.keys()); };
         window.__dshrRemoveChip = function (nm) {
           const name = String(nm || '');
@@ -2149,7 +2159,7 @@ window.__ModuleLoader__.load({
             setTimeout(compactNativeStatsLine, 800);
             applyZoom();
             // Scope is owned by apply()-level listener; ask again in case early posts were dropped.
-            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+            try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.3", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
             return;
           }
           if (msg.type === "dshChromeState") {
@@ -3408,28 +3418,6 @@ window.__ModuleLoader__.load({
     function apply(ctx) {
       installIframeSidebarPeek();
       installReviewSettingsCard(ctx);
-      // 0.2.0: narrow-sidebar hint for the RIGHT sidebar (workspace files).
-      // dsh's computeColumns returns rightbar=0 when available width < 300px,
-      // so the expand button silently does nothing in a narrow VS Code iframe.
-      // Capture-phase listener so it fires even if dsh stops propagation.
-      let rightbarToastCooldown = false;
-      document.addEventListener("click", function (event) {
-        try {
-          const target = event.target;
-          if (!target || !target.closest) return;
-          const btn = target.closest('[data-sidebar-right-expand]');
-          if (!btn) return;
-          setTimeout(function () {
-            const rightbarCol = document.querySelector('[data-rightbar-col]');
-            const w = rightbarCol ? rightbarCol.getBoundingClientRect().width : 0;
-            if (w < 50 && !rightbarToastCooldown) {
-              rightbarToastCooldown = true;
-              showFloatingToast("侧栏太窄，无法打开工作区面板，请拉宽 VS Code 侧栏", false);
-              setTimeout(function () { rightbarToastCooldown = false; }, 3000);
-            }
-          }, 250);
-        } catch (err) { /* noop */ }
-      }, true);
       const { uiWorkspace, workspaces, sessions } = ctx;
       let scope = windowScope();
       function currentSessionOf(snapshot) {
@@ -4426,7 +4414,7 @@ window.__ModuleLoader__.load({
               try { ok = !!(window.__dshrRemoveChip && window.__dshrRemoveChip(nm)); } catch (err) { ok = false; }
               let watch = [];
               try { watch = (window.__dshrTracked && window.__dshrTracked()) || []; } catch (err) { watch = []; }
-              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.2", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
+              try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.3", watching: watch.slice(0, 3), report: "捎带删方块: " + nm + " -> " + (ok ? "已删" : "没找到方块节点") }, "*"); } catch (err) { /* noop */ }
             });
           }
           if (msg.focusComposer) {
@@ -4435,7 +4423,7 @@ window.__ModuleLoader__.load({
           if (Array.isArray(msg.paths)) windowController.update(msg.paths, Array.isArray(msg.rawPaths) ? msg.rawPaths : []);
         }
         window.addEventListener("message", onScopeFromHost);
-        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.2", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
+        try { window.parent.postMessage({ type: "dshScopeRequest", build: "2.5.3", watching: Array.from(trackedRefs.keys()).slice(0, 3) }, "*"); } catch (err) { /* noop */ }
         return function () {
           window.removeEventListener("message", onScopeFromHost);
           windowController?.dispose();
@@ -4529,7 +4517,7 @@ window.__ModuleLoader__.load({
                 };
                 conversationApi.__dshrSendWrapped = true;
                 try { window.__dshrSendWrapped = true; } catch (err) { /* noop */ }
-                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.5.2)" }, "*"); } catch (err) { /* noop */ }
+                try { window.parent.postMessage({ type: "dshPasteLog", line: "[send] sendSession gate installed (client 2.5.3)" }, "*"); } catch (err) { /* noop */ }
                 if (!window.__dshrStatClick) {
                   window.__dshrStatClick = true;
                   document.addEventListener("click", annoWatchContextPopover, true);
