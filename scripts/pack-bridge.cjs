@@ -8,7 +8,10 @@ const root = path.join(__dirname, '..')
 const source = path.join(root, 'dsh-review')
 const dst = path.join(root, 'dsh-review-vscode', 'bridge')
 const manifest = require('../dsh-review/package.json')
-if (manifest.version !== require('../dsh-review-vscode/package.json').version) throw Error('Version mismatch')
+// UI-only releases reuse the installed bridge. Its version must match the
+// status route checked during the handshake, independently of the VSIX.
+const jobs = fs.readFileSync(path.join(source, 'jobs.js'), 'utf8')
+if (!jobs.includes("bridge: '" + manifest.version + "'")) throw Error('Bridge status version mismatch')
 fs.mkdirSync(dst, { recursive: true })
 const args = ['pack', '--ignore-scripts', '--json', '--pack-destination', dst]
 const cmd = process.env.npm_execpath

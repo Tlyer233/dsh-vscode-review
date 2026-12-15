@@ -41,13 +41,12 @@ function installWorkspace(context, log) {
     } catch {
       place = '远程工作区'
     }
-    view.description = place
+    view.description = s.kind === 'loading' ? '' : place
     view.webview.html = setupHtml(place, s)
   }
   function open(url, description) {
-    current = { kind: 'active' }
+    current = { kind: 'active', description }
     setFrameBaseUrl(url)
-    if (state.dshView) state.dshView.description = description
     reloadDshWebview(true)
   }
   async function run(action = 'connect') {
@@ -58,6 +57,7 @@ function installWorkspace(context, log) {
     const token = controller
     try {
       if (!vscode.workspace.isTrusted) throw Error('请先信任当前工作区。')
+      show({ kind: 'loading' })
       const selected = context.workspaceState.get(manualKey)
       // Keep local Windows installs and existing manual desktop setups usable.
       const legacyLocal =
@@ -93,10 +93,6 @@ function installWorkspace(context, log) {
       }
       const host = workspaceHost(remote(), vscode.workspace.workspaceFolders)
       const port = Number(cfg().get('dshPort') || 3080)
-      show({
-        kind: 'loading',
-        title: { install: '正在安装运行环境', restart: '正在重启 DSH', stop: '正在停止 DSH' }[action],
-      })
       log('工作区 ' + label() + ' · ' + action)
       const r = await connect({
         frameId: dshComposerBootId(),
@@ -105,7 +101,7 @@ function installWorkspace(context, log) {
         action,
         signal: token.signal,
         onProgress: (title) => {
-          if (token === controller) show({ kind: 'loading', title })
+          if (token === controller) log(title)
         },
         onClose: () => {
           if (token !== controller || disposed) return
@@ -216,6 +212,9 @@ function installWorkspace(context, log) {
   return {
     open: () => run(),
     active: () => current?.kind === 'active',
+    ready(view) {
+      if (view === state.dshView && current?.kind === 'active') view.description = current.description
+    },
     async handle(action) {
       if (!current || current.kind === 'active' || !screen(current)[2].includes(action)) return
       if (action === 'native' && result?.kind === 'native')

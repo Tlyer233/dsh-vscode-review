@@ -31,8 +31,8 @@ test('Marketplace metadata, commands, and visible assets are consistent', () => 
     !JSON.stringify(require('../dsh-review-vscode/.vscode/launch.json')).includes('--enable-proposed-api')
   )
 })
-test('embedded bridge has the same version and a pinned default', () => {
-  assert.equal(pkg.version, bridge.version)
+test('the VSIX and bundled bridge each match their release metadata', () => {
+  assert.equal(pkg.version, require('../dsh-review-vscode/package-lock.json').version)
   assert.equal(require('../dsh-review/package.json').version, bridge.version)
   assert.equal(bridge.dsh, '0.3.0-rc.2')
   assert.equal(bridge.supported.join(' || '), require('../dsh-review/package.json').engines.dsh)

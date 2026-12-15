@@ -5,10 +5,11 @@
  *
  * Reload is done by the extension host rewriting webview.html (Restart /
  * overlay 刷新). Never depends on webview JS being alive.
- * Overlay starts hidden so it cannot cover a working iframe.
+ * Cover the iframe until the DSH bridge reports that the composer is mounted.
  */
 
 const vscode = require('vscode')
+const { loadingStyle, loadingMark } = require('./loading')
 const fs = require('node:fs')
 const path = require('node:path')
 const os = require('node:os')
@@ -558,11 +559,7 @@ function dshWebviewHtml(url, opts) {
   const src = safe + (u.indexOf('?') >= 0 ? '&' : '?') + '_dshVscode=' + DSH_BOOT_ID + '&_t=' + Date.now() + '&' + chromeQuery(chrome)
   const overlayKind = opts && opts.overlay
   const deferFrame = overlayKind === 'offline' || overlayKind === 'restarting' || !!(opts && opts.deferFrame)
-  const overlayClass = overlayKind === 'offline' || overlayKind === 'restarting' ? '' : ' hidden'
-  const heading = overlayKind === 'restarting' ? '正在重启 dsh…' : 'dsh 未连接 / 已关闭'
-  const blurb = overlayKind === 'restarting'
-    ? '进程重启中，就绪后侧栏会自动加载。'
-    : '请确认工作区机器上的 DSH 服务正在运行，再点击刷新。'
+  const offline = overlayKind === 'offline'
   const frameSrc = deferFrame ? 'about:blank' : src
   return '' +
     '<!DOCTYPE html>' +
@@ -571,7 +568,8 @@ function dshWebviewHtml(url, opts) {
     `<style nonce="${nonce}">` +
     'html, body { width:100%; height:100%; margin:0; padding:0; overflow:hidden; background:var(--vscode-sideBar-background,#1e1e1e); color:var(--vscode-foreground,#ccc); font:13px/1.45 var(--vscode-font-family,system-ui,sans-serif); }' +
     'body { position:relative; display:flex; flex-direction:column; }' +
-    'iframe { display:block; flex:1; width:100%; border:0; background:#111; }' +
+    loadingStyle +
+    'iframe { display:block; flex:1; width:100%; border:0; background:inherit; }' +
     '#overlay { position:absolute; inset:0; z-index:2; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:24px; box-sizing:border-box; text-align:center; background:var(--vscode-sideBar-background,#1e1e1e); }' +
     '#overlay.hidden { display:none; }' +
     '#overlay h1 { margin:0; font-size:15px; font-weight:600; }' +
@@ -581,28 +579,43 @@ function dshWebviewHtml(url, opts) {
     '#overlay a.btn:hover { background:var(--vscode-button-hoverBackground,#1177bb); }' +
     '</style></head>' +
     '<body>' +
+    loadingMark(offline) +
     '<iframe id="dsh-frame" src="' + frameSrc + '" allow="clipboard-read; clipboard-write"></iframe>' +
-    '<div id="overlay" class="' + overlayClass.trim() + '" role="status">' +
-    '  <h1>' + heading + '</h1>' +
-    '  <p>' + blurb + '</p>' +
+    '<div id="overlay" class="' + (offline ? '' : 'hidden') + '" role="status">' +
+    '  <h1>DSH 未连接</h1>' +
+    '  <p>请确认工作区机器上的 DSH 服务正在运行，再点击刷新。</p>' +
     '  <p class="url">' + safe + '</p>' +
     '  <a class="btn" href="command:dshReview.reloadSidebar">刷新</a>' +
     '</div>' +
     `<script nonce="${nonce}">` +
     '  var vscode = acquireVsCodeApi();' +
     '  var frame = document.getElementById("dsh-frame");' +
+    '  var loading = document.getElementById("dsh-loading");' +
     '  var overlay = document.getElementById("overlay");' +
     '  var connected = false;' +
     '  var dshChrome = ' + JSON.stringify(chrome) + ';' +
-    '  var watchdog = setTimeout(function () {' +
-    '    if (!connected && overlay) overlay.classList.remove("hidden");' +
-    '  }, 8000);' +
+    '  var watchdog;' +
+    '  function showOffline() {' +
+    '    if (connected) return;' +
+    '    loading.hidden = true;' +
+    '    overlay.classList.remove("hidden");' +
+    '  }' +
+    '  function beginLoading() {' +
+    '    connected = false;' +
+    '    overlay.classList.add("hidden");' +
+    '    loading.hidden = false;' +
+    '    clearTimeout(watchdog);' +
+    '    watchdog = setTimeout(showOffline, 15000);' +
+    '  }' +
     '  function hideOverlay() {' +
     '    connected = true;' +
-    '    if (watchdog) { clearTimeout(watchdog); watchdog = null; }' +
-    '    if (overlay) overlay.classList.add("hidden");' +
+    '    clearTimeout(watchdog);' +
+    '    loading.hidden = true;' +
+    '    overlay.classList.add("hidden");' +
     '  }' +
+    (deferFrame ? '' : '  beginLoading();') +
     '  function reloadFrame(force) {' +
+    '    beginLoading();' +
     '    try {' +
     '      if (force && frame) {' +
     '        var srcNow = frame.src;' +
@@ -761,8 +774,7 @@ function dshWebviewHtml(url, opts) {
     '      vscode.postMessage({ type: "dshBridgeHello" });' +
     '      hideOverlay();' +
     '    } else if (msg.type === "dshHostStatus") {' +
-    '      if (connected) return;' +
-    '      if (!msg.up && overlay) overlay.classList.remove("hidden");' +
+    '      if (!msg.up) showOffline();' +
     '    } else if (msg.type === "dshPasteLog") {' +
     '      vscode.postMessage(msg);' +
     '    } else if (msg.type === "dshPasteImageRequest") {' +
@@ -843,6 +855,7 @@ function reloadDshWebview(force, opts) {
   // Resolve through port forwarding (remote) or use directly (local).
   void resolvedWebUrl().then((url) => {
     if (!url || url !== frameBaseUrl || state.dshView !== view) return
+    view.description = ''
     view.webview.html = dshWebviewHtml(url, opts)
     state.log('reload sidebar html ' + url)
   })
@@ -1270,6 +1283,7 @@ function setupDshBrowser(context, connection) {
           return
         }
         if (msg.type === 'dshBridgeHello') {
+          connection.ready(view)
           state.log('dsh bridge hello')
           postScope(view)
           // 0.2.4: the client just (re)loaded — its dock is empty. If chips are

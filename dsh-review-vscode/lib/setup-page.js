@@ -1,5 +1,6 @@
 'use strict'
 const { randomBytes } = require('node:crypto')
+const { loadingHtml } = require('./loading')
 const { dsh } = require('../bridge/manifest.json')
 const esc = (s) =>
   String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
@@ -13,13 +14,7 @@ const buttons = {
 function screen(s) {
   switch (s.kind) {
     case 'loading':
-      return [
-        s.title || '正在连接工作区',
-        s.title?.startsWith('正在下载')
-          ? '下载时间取决于网络速度。请保持窗口打开。'
-          : '检查 DSH 服务和桥接版本…',
-        [],
-      ]
+      return ['', '', []]
     case 'missing':
       return [
         '工作区未安装 DSH',
@@ -62,6 +57,7 @@ function screen(s) {
   }
 }
 function setupHtml(host, s) {
+  if (s.kind === 'loading') return loadingHtml()
   const [headline, detail, actions] = screen(s)
   const nonce = randomBytes(16).toString('hex')
   return (
@@ -69,7 +65,7 @@ function setupHtml(host, s) {
     "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-" +
     nonce +
     '\'">' +
-    '<style>body{margin:0;color:var(--vscode-foreground,#e5e5e5);background:var(--vscode-sideBar-background,#181818);font:13px/1.6 var(--vscode-font-family,system-ui,sans-serif)}main{margin:clamp(32px,16vh,128px) auto 0;max-width:360px;padding:0 22px}small{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--vscode-descriptionForeground,#adadad);word-break:break-word}i{width:7px;height:7px;background:var(--vscode-textLink-foreground,#6aacf2);border-radius:50%}h1{font-size:18px;line-height:1.4;margin:14px 0 7px;font-weight:600}p{margin:0 0 22px;color:var(--vscode-descriptionForeground,#b0b0b0);overflow-wrap:anywhere}button{padding:6px 12px;margin:0 8px 8px 0;background:var(--vscode-button-background,#0078d4);color:var(--vscode-button-foreground,white);font:inherit;cursor:pointer;border:0;border-radius:4px}button+button{background:var(--vscode-button-secondaryBackground,#343434);color:var(--vscode-button-secondaryForeground,white)}button:hover{filter:brightness(1.15)}button:focus-visible{outline:1px solid var(--vscode-focusBorder,#52a5fa);outline-offset:3px}progress{width:100%;height:3px;accent-color:var(--vscode-progressBar-background,#0078d4)}</style></head>' +
+    '<style>body{margin:0;color:var(--vscode-foreground,#e5e5e5);background:var(--vscode-sideBar-background,#181818);font:13px/1.6 var(--vscode-font-family,system-ui,sans-serif)}main{margin:clamp(32px,16vh,128px) auto 0;max-width:360px;padding:0 22px}small{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--vscode-descriptionForeground,#adadad);word-break:break-word}i{width:7px;height:7px;background:var(--vscode-textLink-foreground,#6aacf2);border-radius:50%}h1{font-size:18px;line-height:1.4;margin:14px 0 7px;font-weight:600}p{margin:0 0 22px;color:var(--vscode-descriptionForeground,#b0b0b0);overflow-wrap:anywhere}button{padding:6px 12px;margin:0 8px 8px 0;background:var(--vscode-button-background,#0078d4);color:var(--vscode-button-foreground,white);font:inherit;cursor:pointer;border:0;border-radius:4px}button+button{background:var(--vscode-button-secondaryBackground,#343434);color:var(--vscode-button-secondaryForeground,white)}button:hover{filter:brightness(1.15)}button:focus-visible{outline:1px solid var(--vscode-focusBorder,#52a5fa);outline-offset:3px}</style></head>' +
     '<body><main><small><i></i>' +
     esc(host) +
     '</small><section role="status"><h1>' +
@@ -77,9 +73,7 @@ function setupHtml(host, s) {
     '</h1><p>' +
     esc(detail) +
     '</p></section>' +
-    (actions.length
-      ? actions.map((a) => '<button data-action="' + a + '">' + buttons[a] + '</button>').join('')
-      : '<progress aria-label="连接中"></progress>') +
+    actions.map((a) => '<button data-action="' + a + '">' + buttons[a] + '</button>').join('') +
     '</main><script nonce="' +
     nonce +
     '">const api=acquireVsCodeApi();for(const b of document.querySelectorAll("button"))b.onclick=()=>api.postMessage({type:"setup",action:b.dataset.action})</script></body></html>'

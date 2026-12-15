@@ -147,3 +147,23 @@ test('window endpoint and jobs share one verified connection', async (t) => {
   })
   assert.equal(response.status, 403)
 })
+
+test('startup and reconnect show the local theme-aware whale without text or progress bars', () => {
+  const { loadingMark } = require('../dsh-review-vscode/lib/loading')
+  const logo = fs.readFileSync(path.join(__dirname, '../dsh-review-vscode/media/dsh.svg'), 'utf8').trim()
+  for (const title of [undefined, '正在下载 DSH', '正在重启 DSH']) {
+    const html = setupHtml('SSH · 3080', { kind: 'loading', title })
+    assert(html.includes(loadingMark()))
+    assert(html.includes(logo))
+    assert.match(html, /--vscode-sideBar-background/)
+    assert.match(html, /--vscode-foreground/)
+    assert.match(html, /place-items: center/)
+    assert.match(html, /role="status" aria-label="正在加载 DSH"/)
+    assert.doesNotMatch(html, /<progress|<button|<h1|<script|SSH · 3080/)
+  }
+  for (const kind of ['missing', 'tooling', 'node', 'error', 'pending', 'unsupported', 'native', 'stopped']) {
+    const html = setupHtml('本机', { kind })
+    assert(!html.includes(logo))
+    assert.match(html, /<button data-action=/)
+  }
+})
